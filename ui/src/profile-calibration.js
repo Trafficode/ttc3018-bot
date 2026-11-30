@@ -1,6 +1,6 @@
 import {toolDiameter} from './service-geometry.js';
 
-const limits={tip:[.01,.5],angle:[10,90],feed:[10,300],plunge:[1,100],power:[1,1000]};
+const limits={tip:[.01,.5],angle:[10,90],feed:[1,300],plunge:[1,100],power:[1,1000]};
 const number=value=>String(value??'').trim()!=='' && Number.isFinite(Number(value)) ? Number(value) : NaN;
 const within=(value,low,high)=>Number.isFinite(value)&&value>=low&&value<=high;
 

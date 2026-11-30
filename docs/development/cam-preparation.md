@@ -60,6 +60,16 @@ rejects cutter centrelines crossing copper even when footprint overlap has
 been approved. Genuine narrow-gap footprint loss still requires exact CAM
 review approval; the calibrated tool width/depth and Z mapping are unchanged.
 
+The clipped contours are snapped onto a common 0.00005 mm grid and joined
+before and after line simplification. This removes duplicate and near-coincident
+edges that would otherwise cause repeated very short cuts with a fresh plunge.
+The emitted program still has to pass the same copper and isolation checks.
+
+At branches, the joined paths use the minimum number of continuous trails
+that traverse each segment once. The traversal prefers straighter local
+continuations. Disconnected contours and the outward widening pass remain
+separate. No cuts are added between branches or repeated to reduce entries.
+
 Regenerate CAM after updating the worker: the implementation hash invalidates
 older results. Offline regressions cover rotated rectangular lands, nested
 pads, a valid narrow gap and an invalid pad spur. A new physical cut remains

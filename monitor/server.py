@@ -19,7 +19,8 @@ import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
-from monitor.cnc import Controller
+from monitor.cnc import Controller, SERIAL_PATH
+from monitor.usb_presence import UsbPresence
 from monitor.library import PackageLibrary
 from monitor.library_http import library_request
 from monitor.cam import CamCollection
@@ -230,6 +231,7 @@ class MonitorServer(ThreadingHTTPServer):
         self.stop = stop
         self.stream_slots = threading.BoundedSemaphore(4)
         self.cnc = Controller()
+        self.cnc_usb = UsbPresence(SERIAL_PATH)
         self.control_token = secrets.token_urlsafe(32)
         self.library = PackageLibrary(
             Path.home() / ".local/share/bark-beetle/library"
@@ -301,6 +303,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/status":
                 status = self.server.state.status()
                 status["cnc"] = self.server.cnc.status()
+                status["cnc_usb"] = self.server.cnc_usb.status()
                 status["control_token"] = self.server.control_token
                 status["cam_preparing"] = bool(self.server.cam.current)
                 body = json.dumps(status).encode()
@@ -434,6 +437,11 @@ def main():
     )
     workers.append(cnc_thread)
     cnc_thread.start()
+    usb_thread = threading.Thread(
+        target=server.cnc_usb.worker, args=(stop,), daemon=True,
+    )
+    workers.append(usb_thread)
+    usb_thread.start()
     for worker in (camera_worker, sensor_worker):
         thread = threading.Thread(
             target=worker, args=(state, stop, options), daemon=True,

@@ -25,7 +25,8 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove}){
   const setupPromise=useRef(null);
   const [sourceGeometry,setSourceGeometry]=useState(null),[sourceError,setSourceError]=useState('');
   const [grid,setGrid]=useState({columns:5,rows:5});
-  const [isolationPasses,setIsolationPasses]=useState(2);
+  const [isolationOverlapPercent,setIsolationOverlapPercent]=useState(50);
+  const isolation={isolationPasses:isolationOverlapPercent?2:1,isolationOverlapPercent};
   const [stageErrors,setStageErrors]=useState({}),[through,setThrough]=useState(false);
   const packageRef=useRef(''),runRef=useRef(null),preparing=useRef(false),epoch=useRef(0),restoreAllowed=useRef(false);
   const api=(url,options)=>flowApi(controller,url,options);
@@ -88,7 +89,20 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove}){
           restoreAllowed.current=false;
           const active=controller.cnc.value.job?.pcb_flow;
           const found=value.runs.find(item=>item.id===active?.projectSetupId);
-          if(found){const map=controller.cnc.value.surface_map;if(active.kind==='isolation'&&map?.valid&&map.job_id===controller.cnc.value.job?.id&&map.columns>=3&&map.rows>=3)setGrid({columns:map.columns,rows:map.rows});runRef.current=found.id;setRun(found);setThickness(String(found.thicknessMm));stockDraftRef.current=String(found.thicknessMm);setStockDraft(stockDraftRef.current);setStockEditing(false);setKind(active.kind);setChoices(Object.fromEntries(Object.entries(found.stageStates||{}).filter(([,value])=>value.profile?.id).map(([key,value])=>[key,value.profile.id])));}
+          if(found){
+            const map=controller.cnc.value.surface_map, savedIsolation=found.stageStates?.isolation;
+            if(active.kind==='isolation'&&map?.valid&&map.job_id===controller.cnc.value.job?.id&&map.columns>=3&&map.rows>=3){
+              setGrid({columns:map.columns,rows:map.rows});
+            }
+            if(savedIsolation){
+              setIsolationOverlapPercent(savedIsolation.isolationOverlapPercent??(savedIsolation.isolationPasses===2?50:0));
+            }
+            runRef.current=found.id;setRun(found);setThickness(String(found.thicknessMm));
+            stockDraftRef.current=String(found.thicknessMm);setStockDraft(stockDraftRef.current);
+            setStockEditing(false);setKind(active.kind);
+            setChoices(Object.fromEntries(Object.entries(found.stageStates||{})
+              .filter(([,value])=>value.profile?.id).map(([key,value])=>[key,value.profile.id])));
+          }
         }
       }catch(cause){if(alive)setError(cause.message);}
     }
@@ -117,7 +131,7 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove}){
       const setupId=await ensureSetup();
       const response=await api('/api/pcb-projects/prepare',{method:'POST',body:JSON.stringify({
         packageId:source.id,setupId,stage:stageId,thicknessMm:Number(thickness),
-        profileId:chosen.id,fingerprint:chosen.fingerprint,confirmedThroughCut:through,isolationPasses:stageId==='isolation'?isolationPasses:undefined})});
+        profileId:chosen.id,fingerprint:chosen.fingerprint,confirmedThroughCut:through,...(stageId==='isolation'?isolation:{})})});
       const value=await response.json();
       if(version!==epoch.current)return;
       runRef.current=value.id;setRun(value);setStageErrors(errors=>({...errors,[stageId]:null}));setError('');
@@ -152,7 +166,7 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove}){
     <div id="project-stage-panel" role="tabpanel" aria-labelledby={`stage-${kind}`}>
       {kind==='outline'&&chosen?.values?.retention==='through'&&<label class="cam-confirm"><input type="checkbox" checked={through} disabled={locked} onChange={e=>setThrough(e.currentTarget.checked)}/><span>Mocowanie utrzyma PCB po wycięciu na wylot.</span></label>}
       {cad.length!==1&&<p role="alert">Prześlij z Tractora jedną paczkę projektu PCB.</p>}
-      <ProjectOperation key={`${selected}-${kind}`} controller={controller} ask={ask} api={api} setupId={run?.id} stageId={kind} stage={stage} busy={busy||settingXY} xyReady={!!run?.xyReady} grid={grid} onGrid={setGrid} isolationPasses={isolationPasses} onIsolationPasses={setIsolationPasses} through={through} sourceGeometry={sourceGeometry} sourceError={sourceError} profile={chosen} thickness={thickness} capability={capability} profileError={profileError||(kind==='outline'&&chosen?.values?.retention==='through'&&!through?'Potwierdź mocowanie do cięcia na wylot.':'')} prepare={()=>prepare(kind,true)} onProfile={id=>changeProfile(kind,id)} profiles={available(kind)} onMove={onMove}/>
+      <ProjectOperation key={`${selected}-${kind}`} controller={controller} ask={ask} api={api} setupId={run?.id} stageId={kind} stage={stage} busy={busy||settingXY} xyReady={!!run?.xyReady} grid={grid} onGrid={setGrid} isolation={isolation} onIsolationOverlap={setIsolationOverlapPercent} through={through} sourceGeometry={sourceGeometry} sourceError={sourceError} profile={chosen} thickness={thickness} capability={capability} profileError={profileError||(kind==='outline'&&chosen?.values?.retention==='through'&&!through?'Potwierdź mocowanie do cięcia na wylot.':'')} prepare={()=>prepare(kind,true)} onProfile={id=>changeProfile(kind,id)} profiles={available(kind)} onMove={onMove}/>
       {stageErrors[kind]&&<p class="stage-error" role="alert">{stageErrors[kind]}</p>}
       {error&&<p role="alert">{error}</p>}
     </div>

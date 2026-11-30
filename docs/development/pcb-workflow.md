@@ -13,6 +13,22 @@ The immutable CAM request captures independent tool profiles and setup values.
 V-bit calibration is required only for isolation. The project uses one measured
 thickness and shared X/Y; a profile selector appears only when needed.
 
+In **Ścieżki**, choose one pass or two passes with 50% or 75% overlap.
+The second pass moves outward by 50% or 25% of the measured cutting width,
+respectively. Tight areas may omit the extra pass. Changing the overlap
+requires new CAM and a new review if copper removal needs acceptance.
+
+The V-bit profile can divide its final depth into one to four equal steps.
+Each step repeats the validated XY paths, including the selected outward
+pass when applicable. All steps share the same Z map. One step is the
+default for existing profiles. Changing the count requires a new calibration
+and CAM. The final depth still determines the checked cutter footprint.
+
+A V-bit profile can specify an outline feed. This adds one pass at the
+profile's shallow isolation depth, just inside the board edge, during the
+isolation stage. The validated path must avoid designed copper. The final
+cut-out still has its own tool profile and execution step.
+
 Configure feeds and tools once in Profiles, not on every board. Supply XY/Z feed
 for the actual tools. Preset dropdowns cover all profiles. Drilling has four
 fields. Outline includes step-down in its basic fields (initially 0.2 mm) and has

@@ -13,9 +13,10 @@ import time
 from pathlib import Path
 
 from monitor.compensation import compensate_program, live_offset
+from monitor.pass_parking import park_passes
 from monitor.jobs import JobRunner, WORD, parse_program
 from monitor.probes import ZProbe
-from monitor.profiles import ProfileStore
+from monitor.profiles import CONDITION_LIMITS, ProfileStore
 from monitor.surfaces import MAX_PROBE_TRAVEL, SurfaceScan
 
 
@@ -39,7 +40,7 @@ def settings(payload):
         "tip": number({"tip": payload.get("tip", 0.1)}, "tip", 0.01, 0.5),
         "angle": number({"angle": payload.get("angle", 30)},
                         "angle", 10, 90),
-        "feed": number(payload, "feed", 10, 300),
+        "feed": number(payload, "feed", *CONDITION_LIMITS["feed"]),
         "plunge": number({"plunge": payload.get("plunge", 20)},
                          "plunge", 1, 100),
         "power": number(payload, "power", 1, 1000),
@@ -388,8 +389,9 @@ class Calibration:
         complete = self.runner.state == "completed" and (
             self.runner.job_id == saved["job_id"]
         )
+        available = saved["valid"] and complete
         return {"id": saved["id"], "valid": saved["valid"],
-                "available": saved["valid"] and complete,
+                "available": available,
                 "passes": saved["passes"], "reason": saved.get("reason"),
                 "depth": saved["config"]["depth"]}
 
@@ -512,7 +514,7 @@ class Calibration:
         if profile_test:
             from monitor.profile_test import configuration, program as build
 
-            options = {key: self.config[key] for key in ("passes", "overlap_percent")}
+            options = {key: self.config[key] for key in ("passes", "overlap_percent", "outline_enabled")}
             config = configuration(self.profiles, {**options, **payload})
             if config != self.config:
                 raise ValueError("Plan testu zmienił się; powtórz pomiar Z.")
@@ -525,11 +527,13 @@ class Calibration:
         if any(config[key] != self.config.get(key, default)
                for key, default in (("tip", 0.1), ("angle", 30))):
             raise ValueError("Frez zmienił się; wykonaj nowy pomiar Z.")
+        source = build(self.origin, config)
         program = compensate_program(
-            build(self.origin, config), self.scan,
+            source, self.scan,
             approach_mm=0.5 if profile_test else None,
             travel=self.scan.probe_limits,
         )
+        program = park_passes(source, program, self.scan, self.scan.probe_limits, self.origin)
         self.runner.load(program)
         result = self.runner.start(self.runner.job_id)
         self.pending = {"number": self.index + 1, "origin": self.origin[:],
@@ -540,7 +544,8 @@ class Calibration:
             self.pending["profile"] = copy.deepcopy(self.profile_identity)
         self.config = config
         self.scan.invalidate("Pole wykorzystane; nowy test wymaga świeżej mapy.")
-        if profile_test and config["passes"] == 1:
+        if (profile_test and config["passes"] == config["depth_passes"] == 1
+            and "cut_passes" not in config and not config.get("outline_passes")):
             self.repeat_snapshot = {
                 "id": secrets.token_hex(12), "valid": True, "passes": 0,
                 "job_id": self.runner.job_id, "session": self.session,
@@ -565,11 +570,13 @@ class Calibration:
             payload.get("setup_unchanged") is not True
             or (payload.get("clip_removed") is not True and payload.get("fixed_probe") is not True)
         ):
-            raise ValueError("Potwierdź niezmieniony frez, laminat, "
-                             "mocowanie i zdjęcie przewodu sondy.")
+            raise ValueError("Potwierdź niezmieniony frez, laminat, mocowanie i przygotowanie sondy.")
         from monitor.profile_test import configuration
 
-        config = configuration(self.profiles, payload)
+        config = configuration(self.profiles, {
+            **{key: saved["config"][key] for key in ("passes", "overlap_percent", "outline_enabled")},
+            **payload,
+        })
         if config != saved["config"]:
             self.invalidate_repeat("Parametry profilu zmieniły się.")
             raise ValueError("Profil nie odpowiada zapisanemu testowi.")

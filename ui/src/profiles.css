@@ -28,6 +28,23 @@
 .compact .profile-name-field{max-width:540px;width:100%;display:grid;grid-template-columns:auto minmax(80px,1fr);align-items:center;gap:10px}
 .profile-fieldset>legend,.profile-test-options .app-select>label{font-size:13px;font-weight:650;color:var(--ink);margin-bottom:5px}
 .profile-tool-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 16px}
+.profile-pass-list{display:grid;gap:6px;margin-bottom:8px;min-width:0}
+.profile-pass-list>small{color:var(--muted)}
+.profile-pass-row{display:grid;grid-template-columns:6em repeat(3,minmax(0,1fr)) 36px;align-items:end;gap:8px 12px;padding:6px 0;border-top:1px solid var(--border)}
+.profile-pass-row>strong{align-self:center;font-size:12px}
+.profile-pass-row>.app-select{margin:0;min-width:0}
+.profile-pass-row .profile-pass-remove{width:36px;min-height:33px;padding:0;color:var(--red)}
+.profile-pass-row .profile-pass-wait{grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:12px}
+.profile-pass-list .profile-pass-add{justify-self:start;display:inline-flex;align-items:center;gap:6px}
+@media(max-width:720px){
+  .profile-pass-row{grid-template-columns:repeat(3,minmax(0,1fr)) 36px}
+  .profile-pass-row>strong{grid-column:1/-1}
+}
+@media(max-width:470px){
+  .profile-pass-row{grid-template-columns:minmax(0,1fr) 36px}
+  .profile-pass-row>.parameter-field,.profile-pass-row>.app-select{grid-column:1}
+  .profile-pass-row .profile-pass-remove{grid-column:2;grid-row:2}
+}
 .compact .profile-workflow .parameter-field{width:100%;max-width:none}
 .compact .profile-workflow .profile-name-field{max-width:540px}
 .compact .profile-workflow .field-caption{min-height:22px;min-width:0}
@@ -54,6 +71,9 @@
 .profile-calibrate-heading>strong{display:flex;align-items:center;gap:6px;color:var(--green);font-size:14px}
 .compact .profile-calibrate-heading .app-select{display:flex;align-items:center;gap:8px;margin:0}
 .profile-calibrate-heading .app-select>button{min-width:155px}
+.profile-measure-context{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:8px 14px;align-items:start}
+.profile-measure-context .app-select{margin:0;min-width:0}
+.profile-measure-context .app-select>button{width:100%}
 .profile-measure-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .profile-measure-pair section{display:grid;gap:5px;min-width:0}
 .profile-measure-pair section+section{padding-left:14px;border-left:1px solid var(--border)}
@@ -97,6 +117,7 @@
 @media(max-width:760px){
   .profile-test-grid{grid-template-columns:minmax(0,1fr)}
   .profile-tool-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .compact .profile-tool-grid .field-caption{min-height:34px}
   .compact .profile-workflow .app-select>button,.compact .profile-workflow .parameter-field input,.compact .profile-workflow .profile-actions button,
   .compact .profile-workflow .profile-create,.compact .profile-management button,.compact .profile-result>button,.compact .profile-pass-buttons button{min-height:44px}
 }

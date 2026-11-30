@@ -144,7 +144,7 @@ class ZProbe:
         if self.active():
             self.cancel_requested = True
 
-    def abort(self, controller, reason, state="failed"):
+    def abort(self, controller, reason, state="failed", *, link_failure=False):
         """Reset and close on uncertain motion; never assign zero on failure."""
         try:
             if controller.port is not None:
@@ -154,7 +154,7 @@ class ZProbe:
         self.state = state
         self.error = reason + " Sprawdź maszynę; połącz i ustaw zero ponownie."
         self.lease = None
-        controller._close(self.error)
+        controller._close(self.error, link_failure=link_failure)
 
     def _write(self, controller, command, state):
         controller.port.write((command + "\n").encode("ascii"))
@@ -259,7 +259,7 @@ class ZProbe:
             return
         try:
             if controller.port is None:
-                raise RuntimeError("Utrata USB podczas sondowania.")
+                raise RuntimeError("Utrata połączenia CNC podczas sondowania.")
             if now - self.heartbeat_at > 8:
                 raise RuntimeError("Utrata kontaktu z przeglądarką.")
             if now > self.deadline:
@@ -267,7 +267,7 @@ class ZProbe:
             if controller.report_time is None or (
                 now - controller.report_time > 3
             ):
-                raise RuntimeError("Brak aktualnego statusu CNC.")
+                raise TimeoutError("Brak aktualnego statusu CNC.")
             if self.state == "starting":
                 self._write(controller, self.command, "probing")
             available = controller.port.in_waiting
@@ -284,9 +284,9 @@ class ZProbe:
             if controller.report_time is None or (
                 now - controller.report_time > 3
             ):
-                raise RuntimeError("Brak aktualnego statusu CNC.")
+                raise TimeoutError("Brak aktualnego statusu CNC.")
         except Exception as error:
-            self.abort(controller, str(error))
+            self.abort(controller, str(error), link_failure=isinstance(error, OSError))
 
 # ---------------------------------------------------------------------------
 # end of file

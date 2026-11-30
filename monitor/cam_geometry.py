@@ -16,18 +16,20 @@ import zipfile
 
 from gerbonara import GerberFile
 from gerbonara.utils import MM
-from shapely import affinity, make_valid, set_precision, voronoi_polygons
+from shapely import affinity, get_parts, make_valid, set_precision, union_all, voronoi_polygons
 from shapely.geometry import GeometryCollection, LineString, MultiPoint, Polygon, box
 from shapely.ops import linemerge, polygonize, unary_union
 
 from monitor.jobs import WORD, parse_program
-from monitor.profiles import check_cam_program, validate_depth
-from monitor.isolation import validate_isolation_passes
+from monitor.profiles import calibration_applies, check_cam_program, cut_schedule, v_outline_schedule
+from monitor.milling_time import milling_motion
+from monitor.isolation import validate_isolation_overlap, validate_isolation_passes
 
 ENGINE = "bark-planar-isolation/1;gerbonara/1.6.3;shapely/2.2.0"
 MARGIN = .008
 TOLERANCE = .005
 NC_GRID = .00001
+TRIM_PATH_GRID = 5 * NC_GRID
 
 
 def polygons(shape):
@@ -137,7 +139,8 @@ def tool_parameters(profile):
         raise ValueError("Wybierz skalibrowany profil ze stałą głębokością.")
     model = profile["model"]
     depth = profile["depth"]
-    validate_depth(depth, model)
+    if not calibration_applies(profile, depth):
+        raise ValueError("Zapisana kalibracja nie obejmuje bieżącego frezu lub głębokości.")
     diameter = model["intercept_mm"] + model["slope"] * depth
     conditions = profile["conditions"]
     if not .01 <= diameter <= 2 or not (
@@ -172,6 +175,89 @@ def contour_paths(copper, diameter):
             path = [[round(x, 5), round(y, 5)] for x, y in simple.coords]
             paths.append(path)
     return paths
+
+
+def merge_trim_boundaries(boundaries):
+    """Join overlapping clipped edges before they become separate plunges."""
+    network = union_all(boundaries, grid_size=TRIM_PATH_GRID)
+    if network.geom_type == "MultiLineString":
+        network = linemerge(network)
+    # Simplification can make distinct overlay fragments coincide. Node and
+    # merge again so both directions of an edge never become separate cuts.
+    network = union_all([line.simplify(.002) for line in get_parts(network)],
+                        grid_size=TRIM_PATH_GRID)
+    if network.geom_type == "MultiLineString":
+        network = linemerge(network)
+    return [[[round(x, 5), round(y, 5)] for x, y in line.coords]
+            for line in get_parts(network) if line.length >= .001]
+
+
+def continuation_alignment(incoming, outgoing):
+    if outgoing is None:
+        return -math.inf
+    start, junction = incoming[-2:]
+    end = outgoing[1]
+    dx, dy = junction[0] - start[0], junction[1] - start[1]
+    ex, ey = end[0] - junction[0], end[1] - junction[1]
+    return (dx * ex + dy * ey) / (math.hypot(dx, dy) * math.hypot(ex, ey))
+
+
+def continuous_trim_paths(paths):
+    """Traverse every existing edge once, with the minimum number of entries."""
+    hub = object()
+    adjacency = {hub: {}}
+    for index, path in enumerate(paths):
+        start, end = tuple(path[0]), tuple(path[-1])
+        adjacency.setdefault(start, {})[index] = (end, path)
+        if start != end:
+            adjacency.setdefault(end, {})[index] = (start, path[::-1])
+
+    # Every odd vertex needs a trail endpoint. Join it to a virtual hub
+    # so Hierholzer's algorithm can traverse each augmented component.
+    odd_vertices = [vertex for vertex, edges in adjacency.items()
+                    if sum(target != vertex for target, _ in edges.values()) % 2]
+    for index, vertex in enumerate(odd_vertices, start=len(paths)):
+        adjacency[vertex][index] = (hub, None)
+        adjacency[hub][index] = (vertex, None)
+
+    result = []
+    for start in adjacency:
+        if not adjacency[start]:
+            continue
+        stack = [(start, None)]
+        reverse_circuit = []
+        while stack:
+            vertex, incoming = stack[-1]
+            outgoing = adjacency[vertex]
+            if not outgoing:
+                stack.pop()
+                if stack:
+                    reverse_circuit.append(incoming)
+                continue
+
+            index = next(iter(outgoing))
+            if incoming is not None and len(outgoing) > 1:
+                index = max(outgoing, key=lambda edge: continuation_alignment(
+                    incoming, outgoing[edge][1]))
+            target, segment = outgoing.pop(index)
+            if target != vertex:
+                del adjacency[target][index]
+            stack.append((target, segment))
+
+        # The virtual edges are separators between actual toolpaths.
+        trail = []
+        for segment in reversed(reverse_circuit):
+            if segment is None:
+                if trail:
+                    result.append(trail)
+                    trail = []
+            elif trail:
+                trail.extend(segment[1:])
+            else:
+                trail = list(segment)
+        if trail:
+            result.append(trail)
+    return result
 
 
 def trimmed_contour_paths(copper, diameter):
@@ -224,51 +310,65 @@ def trimmed_contour_paths(copper, diameter):
             for region in polygons(territory)])
         expanded = target.buffer(diameter/2 + MARGIN, quad_segs=32)
         boundaries.append(expanded.intersection(territory).boundary)
-    network = unary_union(boundaries)
-    if network.geom_type != "LineString":
-        network = linemerge(network)
-    lines = [network] if network.geom_type == "LineString" else list(network.geoms)
-    paths = []
-    for line in lines:
-        if line.length < .001:
-            continue
-        path = [[round(x, 5), round(y, 5)] for x, y in line.simplify(.002).coords]
-        if len(set(map(tuple, path))) > 1:
-            paths.append(path)
-    return paths
+    return continuous_trim_paths(merge_trim_boundaries(boundaries))
 
 
-def outward_isolation_paths(copper, diameter):
+def outward_isolation_paths(copper, diameter, stepover):
     """Offset the second lane away from ALL original copper.
 
-    The first lane is at d/2 + margin, the second at d + margin: a d/2
-    stepover. Unioning the expanded copper suppresses lanes where adjacent
+    The second lane is at d/2 + margin + stepover. Unioning the expanded
+    copper suppresses lanes where adjacent
     lands leave insufficient room, including inside holes. Never move the
     original lane or create an inward lane around a clipped medial line.
     """
-    return contour_paths(copper, 2 * diameter)
+    return contour_paths(copper, diameter + 2 * stepover)
 
 
-def emit_program(paths, profile, clearance):
+def emit_program(paths, profile, clearance, *, outline=None):
     """Emit one linear GRBL operation, with no inherited modal state."""
-    diameter, depth, conditions = tool_parameters(profile)
+    _, _, conditions = tool_parameters(profile)
+    safe_z = f"G0 Z{clearance:.5f}"
     lines = [f"; BARK_BEETLE_PROFILE {profile['id']} "
              f"{profile['fingerprint']}", "G21", "G90", "G94", "G54",
-             f"G0 Z{clearance:.5f}", f"M3 S{conditions['power']:g}",
-             "G4 P2"]
-    for path in paths:
-        x, y = path[0]
-        lines.extend([f"G0 X{x:.5f} Y{y:.5f}",
-                      f"G1 Z{-depth:.5f} F{conditions['plunge']:g}"])
-        for x, y in path[1:]:
-            lines.append(f"G1 X{x:.5f} Y{y:.5f} "
-                         f"F{conditions['feed']:g}")
-        lines.append(f"G0 Z{clearance:.5f}")
+             safe_z]
+
+    def emit(paths, schedule, kind, explicit):
+        spindle = None
+        for number, row in enumerate(schedule, 1):
+            stop = row.get("stop_before", False)
+            if explicit:
+                lines.append(f"; BARK_BEETLE_PASS {kind} {number} {int(stop)}")
+            if spindle != row["power"] or stop:
+                spindle = row["power"]
+                lines.extend([f"M3 S{spindle:g}", "G4 P2"])
+            for path in paths:
+                x, y = path[0]
+                lines.extend([f"G0 X{x:.5f} Y{y:.5f}",
+                              f"G1 Z{-row['depth']:.5f} F{conditions['plunge']:g}"])
+                lines.extend(f"G1 X{x:.5f} Y{y:.5f} F{row['feed']:g}" for x, y in path[1:])
+                lines.append(safe_z)
+
+    emit(paths, cut_schedule(profile), "isolation", "cut_passes" in profile)
+    if outline is not None:
+        lines.extend(["M5", "; BARK_BEETLE_V_OUTLINE", "G21", "G90", "G94", "G54",
+                      safe_z])
+        emit([outline], v_outline_schedule(profile), "outline", bool(profile.get("outline_passes")))
     lines.extend(["M5", "M30"])
     content = "\n".join(lines) + "\n"
     program = parse_program("isolation.nc", content)
     check_cam_program(profile, program, {})
     return content, program
+
+
+def v_outline_path(stock, diameter):
+    """Mark just inside the final PCB edge with the same shallow V-bit cut."""
+    x0, y0, x1, y1 = stock.bounds
+    inset = diameter / 2 + NC_GRID
+    if x1 - x0 <= 2 * inset or y1 - y0 <= 2 * inset:
+        raise ValueError("Obrys PCB jest za mały dla szerokości rowka frezu V.")
+    loop = ((x0 + inset, y0 + inset), (x1 - inset, y0 + inset),
+            (x1 - inset, y1 - inset), (x0 + inset, y1 - inset))
+    return [[round(x, 5), round(y, 5)] for x, y in (*loop, loop[0])]
 
 
 def emitted_paths(program):
@@ -369,11 +469,16 @@ def mechanical_preview(data, project, clearance, directory):
 
 
 def generate(data, project, profile, clearance, directory, *, allow_pad_trim=False,
-             isolation_passes=1):
+             isolation_passes=1, isolation_overlap_percent=None):
     """Return evidence and NC only if every planar and format gate passes."""
     diameter, depth, conditions = tool_parameters(profile)
+    schedule = cut_schedule(profile)
+    levels = [row["depth"] for row in schedule]
     passes = validate_isolation_passes(isolation_passes)
-    band_width = diameter * (1.5 if passes == 2 else 1)
+    if isolation_overlap_percent is None:
+        isolation_overlap_percent = 50 if passes == 2 else 0
+    overlap = validate_isolation_overlap(passes, isolation_overlap_percent)
+    stepover = diameter * ((100 - overlap) / 100) if passes == 2 else 0
     copper, stock = read_archive(data, project, directory)
     copper, stock, transform = transform_geometry(
         copper, stock, project["side"])
@@ -391,7 +496,7 @@ def generate(data, project, profile, clearance, directory, *, allow_pad_trim=Fal
     additional = []
     if passes == 2 and checks["passed"]:
         first_swept = emitted_paths(program).buffer(diameter/2, quad_segs=32)
-        additional = [path for path in outward_isolation_paths(copper, diameter)
+        additional = [path for path in outward_isolation_paths(copper, diameter, stepover)
                       if LineString(path).buffer(diameter/2, quad_segs=32)
                       .difference(first_swept).area > .0001]
         paths = paths + additional
@@ -406,10 +511,25 @@ def generate(data, project, profile, clearance, directory, *, allow_pad_trim=Fal
                 "message": "Dodatkowy przejazd narusza projektowaną miedź.",
                 "x": point.x, "y": point.y})
             checks["passed"] = False
+    outline = None
+    if checks["passed"] and profile.get("outline_feed") is not None:
+        final_edge = v_outline_schedule(profile)[-1]
+        edge_depth, edge_feed, edge_power = (final_edge[key] for key in ("depth", "feed", "power"))
+        edge_diameter, _, _ = tool_parameters({**profile, "depth": edge_depth})
+        outline = v_outline_path(stock, edge_diameter)
+        outline_loss = LineString(outline).buffer(edge_diameter/2, quad_segs=32).intersection(copper)
+        if outline_loss.area > .0001:
+            point = outline_loss.representative_point()
+            checks["findings"].append({"message": "Obrys frezem V narusza projektowaną miedź.",
+                                       "x": point.x, "y": point.y})
+            checks["passed"] = False
+        else:
+            content, program = emit_program(paths, profile, clearance, outline=outline)
     review = None
     removed = GeometryCollection()
     if allow_pad_trim:
-        swept = emitted_paths(program).buffer(diameter/2, quad_segs=32)
+        cut_lines = program["lines"][:program.get("v_outline_start", len(program["lines"]))]
+        swept = emitted_paths({"lines": cut_lines}).buffer(diameter/2, quad_segs=32)
         removed = copper.intersection(swept)
         if removed.area <= .0001:
             removed = GeometryCollection()
@@ -425,8 +545,9 @@ def generate(data, project, profile, clearance, directory, *, allow_pad_trim=Fal
                       "affectedIslands": changes, "requiresAcceptance": True}
             review["id"] = hashlib.sha256(json.dumps({
                 "source": project, "profile": profile["fingerprint"],
+                "passes": passes, "overlapPercent": overlap,
                 "program": content, "review": review}, sort_keys=True).encode()).hexdigest()
-    preview = {"bounds": list(stock.bounds), "paths": paths,
+    preview = {"bounds": list(stock.bounds), "paths": paths + ([outline] if outline else []),
                "copper": [[list(region.exterior.coords),
                             *[list(ring.coords) for ring in region.interiors]]
                            for region in polygons(copper)],
@@ -436,9 +557,11 @@ def generate(data, project, profile, clearance, directory, *, allow_pad_trim=Fal
                "padTrimReviewId": review["id"] if review else None}
     report = {"engine": ENGINE, "transform": transform,
               "diameterMm": diameter, "depthMm": depth,
-              "isolation": {"passes": passes, "overlapPercent": 50 if passes == 2 else 0,
-                            "stepOverMm": diameter/2 if passes == 2 else 0,
-                            "nominalWidthMm": band_width,
+              "depthPasses": len(levels), "depthLevelsMm": levels,
+              "cutPasses": schedule,
+              "isolation": {"passes": passes, "overlapPercent": overlap,
+                            "stepOverMm": stepover,
+                            "nominalWidthMm": diameter + stepover,
                             "widthIsNominal": True,
                             "direction": "outward",
                             "additionalContours": len(additional)},
@@ -446,10 +569,15 @@ def generate(data, project, profile, clearance, directory, *, allow_pad_trim=Fal
               "numerics": {"offsetMarginMm": MARGIN,
                            "voronoiUnionGridMm": NC_GRID,
                            "voronoiSitePerturbationMm": NC_GRID,
+                           "trimPathGridMm": TRIM_PATH_GRID,
                            "simplificationMm": .004,
                            "gerberArcErrorMm": .001},
               "checks": checks, "boundsMm": program["bounds_mm"],
               "commands": len(program["lines"]),
+              "millingMotion": milling_motion(program) if checks["passed"] else None,
+              "vOutline": {"feedMmMin": edge_feed, "depthMm": edge_depth, "power": edge_power,
+                           "diameterMm": edge_diameter, "passes": v_outline_schedule(profile)}
+                          if outline and checks["passed"] else None,
               "padTrimReview": review,
               "operations": {"isolation": "ready" if checks["passed"]
                              else "blocked", "drilling": "not_prepared",

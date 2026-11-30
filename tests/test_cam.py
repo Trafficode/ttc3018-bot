@@ -172,26 +172,31 @@ class GeometryTests(unittest.TestCase):
             self.directory, allow_pad_trim=True)
         self.assertNotEqual(other["padTrimReview"]["id"], review["id"])
 
-    def test_two_pass_band_uses_real_tool_and_half_width_stepover(self):
+    def test_two_pass_band_uses_actual_stepover_in_generated_toolpaths(self):
         from monitor.cam_geometry import emitted_paths
         from monitor.jobs import parse_program
         from shapely.geometry import LineString
-        report, preview, content = generate(archive(), self.project,
-            profile(), 3, self.directory, isolation_passes=2)
-        self.assertTrue(report["checks"]["passed"], report["checks"])
-        self.assertAlmostEqual(report["diameterMm"], .34)
-        self.assertAlmostEqual(report["isolation"]["stepOverMm"], .17)
-        self.assertAlmostEqual(report["isolation"]["nominalWidthMm"], .51)
-        centre = emitted_paths(parse_program("two.nc", content))
         # Mirrored first land is X=16..18, Y=2..4. Cross its lower band.
-        section = centre.buffer(.17, quad_segs=32).intersection(
-            LineString([(17, 0), (17, 1.999)]))
-        self.assertAlmostEqual(section.length, .51, delta=.004)
-        hits = centre.intersection(LineString([(17, 0), (17, 1.999)]))
-        self.assertEqual(len(hits.geoms), 2)
-        self.assertAlmostEqual(abs(hits.geoms[0].y-hits.geoms[1].y),
-                               .17, delta=.002)
-        self.assertEqual(preview["removedCopper"], [])
+        probe_line = LineString([(17, 0), (17, 1.999)])
+        for overlap, step in ((50, .17), (75, .085)):
+            with self.subTest(overlap=overlap):
+                report, preview, content = generate(archive(), self.project,
+                    profile(), 3, self.directory, isolation_passes=2,
+                    isolation_overlap_percent=overlap)
+                self.assertTrue(report["checks"]["passed"], report["checks"])
+                self.assertAlmostEqual(report["diameterMm"], .34)
+                self.assertEqual(report["isolation"]["overlapPercent"], overlap)
+                self.assertAlmostEqual(report["isolation"]["stepOverMm"], step)
+                self.assertAlmostEqual(report["isolation"]["nominalWidthMm"], .34 + step)
+                centre = emitted_paths(parse_program("two.nc", content))
+                section = centre.buffer(.17, quad_segs=32).intersection(probe_line)
+                self.assertAlmostEqual(section.length, .34 + step, delta=.004)
+                hits = centre.intersection(probe_line)
+                self.assertEqual(len(hits.geoms), 2)
+                offsets = sorted(hit.y for hit in hits.geoms)
+                self.assertAlmostEqual(offsets[1], 2 - .17 - .008, delta=.002)
+                self.assertAlmostEqual(offsets[1] - offsets[0], step, delta=.002)
+                self.assertEqual(preview["removedCopper"], [])
 
     def test_two_pass_tight_gap_keeps_loss_review_and_nc_validation(self):
         from monitor.jobs import parse_program
@@ -207,6 +212,105 @@ class GeometryTests(unittest.TestCase):
         self.assertAlmostEqual(centre.distance(Point(15.95, 3)),
                                0, delta=.003)
         self.assertAlmostEqual(report["checks"]["wideningCopperLossMm2"], 0)
+
+    def test_depth_passes_keep_xy_and_reject_skipped_or_changed_levels(self):
+        from monitor.jobs import parse_program
+        from monitor.profiles import check_cam_program
+        selected = {**profile(), "depth_passes": 3}
+        selected["fingerprint"] = fingerprint(selected)
+        source = archive(.1)
+        report, preview, content = generate(source, self.project, selected, 3, self.directory,
+            allow_pad_trim=True, isolation_passes=2, isolation_overlap_percent=75)
+        self.assertTrue(report["checks"]["passed"], report["checks"]["findings"])
+        self.assertTrue(report["padTrimReview"]["requiresAcceptance"])
+        levels = [.02667, .05333, .08]
+        self.assertEqual(report["depthLevelsMm"], levels)
+        self.assertEqual(report["depthPasses"], 3)
+        cuts = [line for line in content.splitlines() if line.startswith("G1 Z")]
+        self.assertEqual(cuts, [f"G1 Z{-level:.5f} F5" for level in levels
+                                for _ in preview["paths"]])
+        tampered = content.replace("G1 Z-0.02667 F5", "G1 Z-0.05333 F5")
+        with self.assertRaisesRegex(ValueError, "te same tory XY"):
+            check_cam_program(selected, parse_program("skipped.nc", tampered), {})
+        xy = next(line for line in content.splitlines() if line.startswith("G1 X"))
+        tampered = content.replace(xy, "G1 X0.25000 Y0.25000 F60", 1)
+        with self.assertRaisesRegex(ValueError, "te same tory XY"):
+            check_cam_program(selected, parse_program("changed.nc", tampered), {})
+
+    def test_v_outline_is_a_separate_shallow_cut_at_its_profile_feed(self):
+        source = archive()
+        unmarked, plain, _ = generate(source, self.project, profile(), 3, self.directory)
+        selected = {**profile(), "outline_feed": 33}
+        selected["fingerprint"] = fingerprint(selected)
+        report, marked, content = generate(source, self.project, selected, 3, self.directory)
+        self.assertTrue(report["checks"]["passed"], report["checks"]["findings"])
+        self.assertEqual(marked["paths"][:-1], plain["paths"])
+        self.assertEqual(marked["paths"][-1][0], marked["paths"][-1][-1])
+        self.assertAlmostEqual(marked["paths"][-1][0][0], .17, delta=.00002)
+        self.assertIsNone(unmarked["vOutline"])
+        self.assertEqual(report["vOutline"]["feedMmMin"], 33)
+        self.assertEqual(report["vOutline"]["depthMm"], .08)
+        commands = content.splitlines()
+        self.assertEqual(sum(line.endswith("F33") for line in commands), 4)
+        self.assertEqual(sum(line.startswith("G1 Z-0.08000") for line in commands),
+                         len(marked["paths"]))
+        self.assertEqual(report["checks"]["copperLossMm2"], 0)
+
+        stepped = {**selected, "depth_passes": 3, "outline_power": 200, "outline_depth": .09}
+        stepped["fingerprint"] = fingerprint(stepped)
+        edge_report, _, edge_content = generate(source, self.project, stepped, 3, self.directory)
+        self.assertEqual(edge_report["vOutline"]["depthMm"], .09)
+        strips, edge = edge_content.split("; BARK_BEETLE_V_OUTLINE", 1)
+        self.assertNotIn("F33", strips)
+        self.assertIn("M3 S200", edge)
+        self.assertEqual(edge.count("G1 Z-0.09000"), 1)
+
+        near_edge = box(.19, 2, 2, 4).union(box(7, 2, 9, 4))
+        with patch("monitor.cam_geometry.read_archive",
+                   return_value=(near_edge, box(0, 0, 20, 20))):
+            blocked, _, forbidden = generate(source, self.project, selected,
+                3, self.directory, allow_pad_trim=True)
+        self.assertIsNone(forbidden)
+        self.assertTrue(any("Obrys frezem V narusza" in item["message"]
+                            for item in blocked["checks"]["findings"]))
+
+    def test_custom_passes_use_absolute_depth_and_per_pass_feed_and_spindle(self):
+        from monitor.jobs import parse_program
+        from monitor.profiles import check_cam_program, profile_settings
+
+        selected = profile()
+        strips = [{"depth": .05, "feed": 35, "power": 400},
+                  {"depth": .1, "feed": 85, "power": 700},
+                  {"depth": .1, "feed": 100, "power": 700, "stop_before": True}]
+        outline = [{"depth": .04, "feed": 25, "power": 300},
+                   {"depth": .09, "feed": 45, "power": 500}]
+        selected.update(profile_settings({"name": selected["name"], **selected["conditions"],
+                          "cut_passes": strips, "outline_passes": outline}))
+        selected["fingerprint"] = fingerprint(selected)
+        report, _, content = generate(archive(), self.project, selected, 3, self.directory)
+        self.assertTrue(report["checks"]["passed"])
+        self.assertEqual(report["depthLevelsMm"], [.05, .1, .1])
+        self.assertEqual(report["millingMotion"]["stops"], 1)
+        self.assertEqual(report["vOutline"]["passes"], outline)
+        self.assertGreater(report["millingMotion"]["entries"], 2)
+        self.assertGreater(report["millingMotion"]["fixedSeconds"], 8)
+        before_outline, edge = content.split("; BARK_BEETLE_V_OUTLINE")
+        self.assertIn("M3 S400", before_outline)
+        self.assertIn("M3 S700", before_outline)
+        self.assertIn("G1 Z-0.10000", before_outline)
+        self.assertNotIn("G1 Z-0.15000", before_outline)
+        self.assertIn("M3 S500", edge)
+        self.assertIn("G1 Z-0.09000", edge)
+        self.assertTrue(any(row.endswith("F45") for row in edge.splitlines()))
+        with self.assertRaises(ValueError):
+            check_cam_program(selected, parse_program("changed.nc", content.replace(" F35", " F85")), {})
+        with self.assertRaises(ValueError):
+            check_cam_program(selected, parse_program("changed.nc", content.replace("M3 S400", "M3 S700")), {})
+        marked = "; BARK_BEETLE_PASS isolation 3 1"
+        self.assertIn(marked, before_outline)
+        self.assertIn("M3 S700", before_outline.split(marked)[1])
+        with self.assertRaisesRegex(ValueError, "zatrzymania"):
+            check_cam_program(selected, parse_program("changed.nc", content.replace(marked, "")), {})
 
     def test_outward_widening_preserves_first_pass_and_copper_in_tight_gaps(self):
         from monitor.cam_geometry import emitted_paths, read_archive
@@ -250,17 +354,22 @@ class GeometryTests(unittest.TestCase):
         from shapely import affinity
         copper = box(2, 2, 12, 12).difference(box(5, 5, 9, 9))
         copper = affinity.rotate(copper, 31, origin=(7, 7))
-        _, program = emit_program(outward_isolation_paths(copper, .34),
+        _, program = emit_program(outward_isolation_paths(copper, .34, .085),
                                   profile(), 3)
         swept = emitted_paths(program).buffer(.17, quad_segs=32)
         self.assertLess(swept.intersection(copper).area, .0001)
 
-    def test_isolation_pass_count_is_bounded_without_changing_legacy_default(self):
-        from monitor.isolation import validate_isolation_passes
+    def test_isolation_settings_are_bounded_and_keep_legacy_defaults(self):
+        from monitor.isolation import isolation_settings
         for value in (None, True, False, 0, 3, 2.0, "2", []):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                validate_isolation_passes(value)
-        self.assertEqual(validate_isolation_passes(), 1)
+                isolation_settings({"isolationPasses": value})
+        for passes, overlap in ((1, 75), (2, 0), (2, 100), (2, "75"), (2, None)):
+            with self.subTest(passes=passes, overlap=overlap), self.assertRaises(ValueError):
+                isolation_settings({"isolationPasses": passes, "isolationOverlapPercent": overlap})
+        self.assertEqual(isolation_settings({}),
+                         {"isolationPasses": 1, "isolationOverlapPercent": 0})
+        self.assertEqual(isolation_settings({"isolationPasses": 2})["isolationOverlapPercent"], 50)
 
     def test_wide_gaps_keep_original_paths_without_a_trim_consent(self):
         regular, old_preview, old = generate(archive(), self.project,
@@ -270,6 +379,46 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(content, old)
         self.assertIsNone(candidate["padTrimReview"])
         self.assertEqual(preview["removedCopper"], [])
+
+    def test_trim_merges_nearly_coincident_edges_into_one_continuous_cut(self):
+        from monitor.cam_geometry import emitted_paths, merge_trim_boundaries
+        from shapely.geometry import LineString
+
+        # Opposite owners can produce the same clipped edge with a small
+        # overlay error. Both occurrences previously needed a separate plunge.
+        edges = [LineString([(1, 2), (2.01, 2)]),
+                 LineString([(3, 2), (1.99, 2.00001)])]
+        paths = merge_trim_boundaries(edges)
+        self.assertEqual(len(paths), 1)
+        _, program = emit_program(paths, profile(), 3)
+        self.assertEqual(sum(row["code"].startswith("G1Z")
+                             for row in program["lines"]), 1)
+        self.assertTrue(emitted_paths(program).equals(LineString([(1, 2), (3, 2)])))
+
+    def test_trim_routes_branching_paths_with_minimum_entries_without_retracing(self):
+        from collections import Counter
+        from monitor.cam_geometry import continuous_trim_paths
+
+        paths = [
+            [[1, 3], [2, 3], [3, 3]], [[3, 3], [3, 4]],
+            [[3, 3], [5, 3]], [[3, 3], [3, 2]],
+            [[5, 3], [6, 2], [6, 4], [5, 3]],
+            [[7, 7], [8, 7], [7, 8], [7, 7]],
+        ]
+
+        def segments(routes):
+            return Counter(tuple(sorted((tuple(a), tuple(b))))
+                           for route in routes for a, b in zip(route, route[1:]))
+
+        routes = continuous_trim_paths(paths)
+        # Four odd vertices need two trails, plus the disconnected ring.
+        self.assertEqual(len(routes), 3)
+        self.assertEqual(segments(routes), segments(paths))
+        self.assertEqual(routes[0][:4], [[1, 3], [2, 3], [3, 3], [5, 3]])
+        self.assertEqual(routes[-1], paths[-1])
+        _, program = emit_program(routes, profile(), 3)
+        self.assertEqual(sum(row["code"].startswith("G1Z")
+                             for row in program["lines"]), 3)
 
     def test_trim_candidate_heals_internal_cell_seams_before_offsetting(self):
         from monitor.cam_geometry import trimmed_contour_paths, emitted_paths
@@ -384,13 +533,15 @@ class CollectionTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.cam.start(self.payload, profile())
 
-    def test_two_pass_mode_is_frozen_in_worker_request(self):
+    def test_two_pass_overlap_is_frozen_in_worker_request(self):
         with patch("monitor.cam.threading.Thread"):
-            item = self.cam.start({**self.payload, "isolationPasses": 2}, profile())
+            item = self.cam.start({**self.payload, "isolationPasses": 2,
+                                   "isolationOverlapPercent": 75}, profile())
         self.assertEqual(item["isolationPasses"], 2)
         request = json.loads((self.cam.directory(item["id"]) /
                               "request.json").read_text())
         self.assertEqual(request["isolationPasses"], 2)
+        self.assertEqual(request["isolationOverlapPercent"], 75)
 
     def test_profile_and_datum_confirmation_required(self):
         for field, value in (("profileFingerprint", "wrong"),

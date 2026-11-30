@@ -71,7 +71,7 @@ export function FlowSetup({source,controller,api,onPrepared,locked,filename,onOp
         packageId:source.id,name:filename,operations,
         processProfiles:Object.fromEntries(mechanical.map(kind=>[kind,{
           id:profiles[kind].id,fingerprint:profiles[kind].fingerprint}])),
-        profileFingerprint:active?.fingerprint,clearanceMm:probeSettings(cnc).travel_clearance_mm,
+        profileFingerprint:active?.fingerprint,clearanceMm:Math.max(1,probeSettings(cnc).travel_clearance_mm),
         material:{thicknessMm:thicknessValue,confirmedThroughCut:through},
         confirmedDatum:true,confirmedSetup:true})});
       onPrepared(await response.json());

@@ -8,8 +8,9 @@ from pathlib import Path
 
 
 DEFAULTS = {"max_descent_mm": 10.0, "xy_feed_mm_min": 100,
-            "travel_clearance_mm": 3.0, "z_feed_mm_min": 20}
-ADDED_FIELDS = ("travel_clearance_mm", "z_feed_mm_min")
+            "travel_clearance_mm": 3.0, "z_feed_mm_min": 20,
+            "tcp_auto_reconnect": True, "tcp_auto_resume": False}
+ADDED_FIELDS = ("travel_clearance_mm", "z_feed_mm_min", "tcp_auto_reconnect", "tcp_auto_resume")
 
 
 def bounded_settings(data):
@@ -19,13 +20,18 @@ def bounded_settings(data):
     if type(feed) is not int or not 25 <= feed <= 300:
         raise ValueError("Posuw XY sondy: 25–300 mm/min.")
     clearance = data.get("travel_clearance_mm")
-    if type(clearance) not in (float, int) or not 1 <= clearance <= 10:
-        raise ValueError("Wysokość przejazdu: zakres 1–10 mm.")
+    if type(clearance) not in (float, int) or not .5 <= clearance <= 10:
+        raise ValueError("Wysokość przejazdu: zakres 0,5–10 mm.")
     z_feed = data.get("z_feed_mm_min")
     if type(z_feed) is not int or not 10 <= z_feed <= 60:
         raise ValueError("Posuw sondowania Z: 10–60 mm/min.")
+    reconnect = data.get("tcp_auto_reconnect", True)
+    resume = data.get("tcp_auto_resume", False)
+    if type(reconnect) is not bool or type(resume) is not bool:
+        raise ValueError("Niepoprawne ustawienia automatycznego połączenia lub wznowienia.")
     return {"max_descent_mm": float(distance), "xy_feed_mm_min": feed,
-            "travel_clearance_mm": round(float(clearance), 4), "z_feed_mm_min": z_feed}
+            "travel_clearance_mm": round(float(clearance), 4), "z_feed_mm_min": z_feed,
+            "tcp_auto_reconnect": reconnect, "tcp_auto_resume": reconnect and resume}
 
 
 class ProbeSettings:

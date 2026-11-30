@@ -5,8 +5,10 @@
 # ---------------------------------------------------------------------------
 """Test manual CNC integration without opening USB or moving a machine."""
 
-import unittest
+from socketserver import StreamRequestHandler, TCPServer
+import threading
 import time
+import unittest
 from unittest.mock import patch
 
 from monitor.cnc import manual_command, parse_status
@@ -35,6 +37,90 @@ class FakePort:
 
 class CncTests(unittest.TestCase):
     """Verify bounded commands and conservative device failure handling."""
+
+    def test_wifi_default_connects_and_reads_work_position_without_motion(self):
+        commands = []
+        replies = {
+            b"?": b"<Idle|MPos:10,20,30|WCO:1,2,3>\r\n",
+            b"$I\n": b"[VER:fixture]\r\nok\r\n",
+            b"$$\n": b"$30=1000\r\n$32=0\r\nok\r\n",
+            b"$G\n": b"[GC:G0 G54 G21 M5]\r\nok\r\n",
+        }
+
+        class GrblHandler(StreamRequestHandler):
+            def handle(self):
+                self.wfile.write(b"Grbl fixture\r\n")
+                while (first := self.rfile.read(1)):
+                    command = first if first == b"?" else first + self.rfile.readline()
+                    commands.append(command)
+                    reply = replies[command]
+                    if command == b"$I\n":
+                        self.wfile.write(reply[:6])
+                        time.sleep(.24)  # Split the response across a read timeout.
+                        self.wfile.write(reply[6:])
+                    else:
+                        self.wfile.write(reply)
+
+        cnc = Controller()
+        with TCPServer(("127.0.0.1", 0), GrblHandler) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with patch("monitor.cnc.WIFI_ADDRESS", server.server_address):
+                    cnc.action("connect", {})
+                status = cnc.status()
+                self.assertEqual(status["transport"], "wifi")
+                self.assertEqual(status["state"], "Idle")
+                self.assertEqual(status["position"], [9, 18, 27])
+                cnc.action("disconnect", {})
+                self.assertIsNone(cnc.status()["transport"])
+                self.assertEqual(commands, [b"?", b"$I\n", b"$$\n", b"$G\n", b"?", b"?", b"$G\n"])
+            finally:
+                if cnc.port is not None:
+                    cnc.port.close()
+                server.shutdown()
+                worker.join(timeout=2)
+
+    def test_tcp_retry_attempts_ten_times_with_two_second_spacing(self):
+        cnc = Controller()
+        cnc.port = FakePort([])
+        cnc.transport = "wifi"
+        with patch("monitor.cnc.time.monotonic", return_value=100) as clock, patch.object(
+            cnc, "connect", side_effect=RuntimeError("temporary TCP failure")
+        ) as connect:
+            cnc._close("TCP timeout", link_failure=True)
+            self.assertEqual(cnc.tcp_events["disconnects"], 1)
+            for attempt in range(1, 11):
+                clock.return_value = 100 + attempt * 2 - .01
+                cnc.tick_tcp_retry()
+                self.assertEqual(connect.call_count, attempt-1)
+                clock.return_value += .01
+                cnc.tick_tcp_retry()
+                self.assertEqual(connect.call_count, attempt)
+            self.assertIsNone(cnc.tcp_retry_at)
+            self.assertTrue(all(call.args == ("wifi",) for call in connect.call_args_list))
+
+    def test_failed_wifi_does_not_fall_back_to_usb(self):
+        cnc = Controller()
+        with patch("monitor.cnc.GrblTcp", side_effect=OSError("unreachable")) as tcp, patch("serial.Serial") as usb:
+            with self.assertRaisesRegex(RuntimeError, "Wi-Fi"):
+                cnc.action("connect", {"transport": "wifi"})
+            usb.assert_not_called()
+            with self.assertRaises(ValueError):
+                cnc.action("connect", {"transport": "arbitrary"})
+            self.assertEqual(tcp.call_count, 1)
+        self.assertFalse(cnc.status()["connected"])
+
+    def test_usb_can_still_be_explicitly_selected(self):
+        cnc = Controller()
+        port = FakePort(["<Idle|WPos:1,2,3>", "[VER:fixture]", "ok",
+                         "$30=1000", "$32=0", "ok", "[GC:G0 G54 M5]", "ok",
+                         "<Idle|WPos:1,2,3>"])
+        with patch("serial.Serial", return_value=port), patch("monitor.cnc.GrblTcp") as tcp, patch("monitor.cnc.time.sleep"), patch.object(port, "open", create=True), patch.object(port, "reset_input_buffer", create=True):
+            cnc.action("connect", {"transport": "usb"})
+            tcp.assert_not_called()
+        self.assertEqual(cnc.status()["transport"], "usb")
+        self.assertEqual(cnc.status()["position"], [1, 2, 3])
 
     def test_project_datum_blocks_probe_and_start_before_any_serial_write(self):
         cnc = Controller()

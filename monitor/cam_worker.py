@@ -43,7 +43,8 @@ def main():
                 source, request["project"], request["profile"],
                 request["clearanceMm"], directory,
                 allow_pad_trim=request.get("allowPadTrim") is True,
-                isolation_passes=request.get("isolationPasses", 1))
+                isolation_passes=request.get("isolationPasses", 1),
+                isolation_overlap_percent=request.get("isolationOverlapPercent"))
             ready = content is not None
         else:
             report, preview = mechanical_preview(

@@ -16,6 +16,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from monitor.server import JpegFrames, MAX_FRAME_BYTES, MonitorServer, State
+from monitor.usb_presence import UsbPresence
 
 
 class FrameTests(unittest.TestCase):
@@ -68,6 +69,39 @@ class StatusTests(unittest.TestCase):
         self.assertTrue(state.status()["camera"]["ok"])
         state.frame_time = time.monotonic() - 6
         self.assertFalse(state.status()["camera"]["ok"])
+
+
+class UsbPresenceTests(unittest.TestCase):
+    def test_udev_counts_quick_loss_and_return_without_sampling(self):
+        path = "/dev/serial/by-id/cnc"
+        usb = UsbPresence(path)
+        with self.assertLogs(level="INFO"):
+            usb._event(f"ACTION=add\nDEVPATH=/devices/a\nDEVLINKS={path}", 0)
+            usb._event("ACTION=remove\nDEVPATH=/devices/b", 1)
+            usb._event("ACTION=remove\nDEVPATH=/devices/a", 1)
+            usb._event(f"ACTION=remove\nDEVPATH=/devices/a\nDEVLINKS={path}", 1)
+            usb._event(f"ACTION=add\nDEVPATH=/devices/a\nDEVLINKS={path}", 1.1)
+        status = usb.status()
+        self.assertEqual((status["disconnects"], status["returns"]), (1, 2))
+        self.assertTrue(status["available"])
+
+    def test_post_loss_checks_read_presence_at_one_three_and_six_seconds(self):
+        with tempfile.TemporaryDirectory() as folder, self.assertLogs(level="INFO"):
+            path = Path(folder) / "port"
+            usb = UsbPresence(path)
+            usb._event(f"ACTION=remove\nDEVPATH=/devices/a\nDEVLINKS={path}", 10)
+            usb._check(10.9)
+            self.assertEqual(usb.status()["checks_remaining"], 3)
+            usb._check(11)
+            self.assertFalse(usb.status()["available"])
+            self.assertEqual(usb.status()["checks_remaining"], 2)
+            path.touch()
+            usb._check(13)
+            self.assertTrue(usb.status()["available"])
+            self.assertEqual(usb.status()["checks_remaining"], 1)
+            usb._check(16)
+            self.assertEqual(usb.status()["checks_remaining"], 0)
+            self.assertEqual(usb.status()["returns"], 0)
 
 
 class HttpTests(unittest.TestCase):

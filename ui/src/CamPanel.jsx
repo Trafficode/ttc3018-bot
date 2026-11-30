@@ -17,7 +17,7 @@ export function CamPreparation({source, controller, api, onPrepared, locked,onOp
   </section>;
 }
 
-export function ToolpathPreview({geometry, findings=[], probePoints=[], showDatum=false, compactLabel, probeReadingsHistorical=false}) {
+export function ToolpathPreview({geometry, findings=[], probePoints=[], showDatum=false, compactLabel, probeReadingsHistorical=false, recoveryPoint}) {
   const canvas = useRef(null);
   const measured=probePoints.filter(point=>Number.isFinite(point.z));
   const columns=new Set(probePoints.map(point=>point.x.toFixed(4))).size;
@@ -67,11 +67,17 @@ export function ToolpathPreview({geometry, findings=[], probePoints=[], showDatu
       context.fillStyle='#202a30';context.fillText(text,left+width/2,top+height/2);
     });
     context.restore();
+    if(recoveryPoint){
+      const [x,y]=point(recoveryPoint);
+      context.beginPath();context.arc(x,y,7*pixel,0,Math.PI*2);
+      context.fillStyle='#fff';context.fill();
+      context.strokeStyle='#194cdf';context.lineWidth=3*pixel;context.stroke();
+    }
     }
     draw();
     const observer=new ResizeObserver(draw);observer.observe(target);
     return()=>observer.disconnect();
-  },[geometry,findings,probePoints,showDatum,compactLabel,probeReadingsHistorical]);
+  },[geometry,findings,probePoints,showDatum,compactLabel,probeReadingsHistorical,recoveryPoint]);
   return <figure class="cam-preview"><div class="probe-map-scroll"><canvas ref={canvas} width="720" height={compactLabel?360:520} style={probePoints.length?{minWidth:`${minWidth}px`,maxHeight:'none',height:'auto',display:'block'}:undefined} role="img" aria-label="Podgląd od strony frezowania. Miedź brązowa, środek ścieżki frezu niebieski, problemy czerwone. Etykiety ΔZ w mm względem pierwszego styku bazowego."/></div><figcaption>{geometry.removedCopper?.length>0&&<strong class="pad-trim-legend">Czerwone pola: usuwana miedź · </strong>}{compactLabel||<>Miedź · ścieżka frezu · {findings.length ? 'problemy zaznaczone na czerwono' : 'widok od strony obróbki'}<small>G54: lewy dolny narożnik · +X w prawo · +Y w górę</small></>}</figcaption>{measured.length>0&&<details class="probe-delta-readings"><summary>ΔZ [mm] od pierwszego styku bazowego · {measured.length}/{probePoints.length}{probeReadingsHistorical?' · odczyty archiwalne':''}</summary><ol>{measured.map((point,index)=><li key={point.number||index} title={`X ${point.x.toFixed(3)} mm · Y ${point.y.toFixed(3)} mm`}><span>Punkt {point.number||index+1}</span><strong>{formatProbeDelta(point.z)} mm</strong></li>)}</ol></details>}</figure>;
 }
 

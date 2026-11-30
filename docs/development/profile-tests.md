@@ -1,8 +1,18 @@
 # Fixed-depth profiles and isolation tests
 
-The **Profile** tab has one profile selector and two views: **Ustawienia** and
-**Test profilu**. Settings expose direct creation, editing, deletion and export;
+The **Profile** tab has one profile selector and three sections: **Ustawienia**,
+**Test** and **Kalibracja**. Settings expose direct creation, editing, deletion and export;
 there are no history-based creation controls or nested per-profile panels.
+**Kalibracja** shows the current groove width and a live preview for a new
+measurement. An operator can enter a physical groove or copper-strip measurement
+at the saved cutting depth, even without a completed panel test. For a manual
+sample, confirm the profile conditions and the measured XY tracks. Enter the
+original programmed groove width if it differs from the current profile width.
+An available completed test supplies its own track geometry. Measurements can
+be entered during machine work, while saving requires an idle machine and saved
+profile settings. **Wyczyść kalibrację** discards the active width model and
+measurements after confirmation, retaining the profile's tool and cut settings.
+The draft uses nominal geometry for tests until a new calibration is saved.
 **Serwis** is an independent five-point experiment: its tool,
 depth, widths and speeds are entered manually and never use the selected
 profile's correction. Changing profiles does not invalidate a service map.
@@ -32,6 +42,10 @@ The Z entry feed is the vertical speed when lowering the tool into material,
 distinct from horizontal XY feed. The UI explains that F20 moves 1 mm in three
 seconds. Spindle S is the controller scale, not measured RPM. Preset dropdowns
 and their units/help text expose these meanings alongside each field.
+Trace isolation and the shallow V-bit outline each have their own pass list.
+Every depth is measured from the PCB surface, and the final row gives the total
+depth. Each row stores its own XY feed and spindle setting. Saved profiles with
+equal depth steps keep their existing settings until the list is edited.
 
 ## Manual motion and Z zero
 
@@ -59,14 +73,24 @@ NC still uses the legacy Default workflow.
 The 5 × 5 mm test has two horizontal copper strips at the top and two vertical
 strips at the bottom. Each row has a 0.3 mm strip on the left and a 0.5 mm strip
 on the right. All strips are 1.45 mm long with a 0.18 mm cutting width and two
-passes at 50% overlap. Wider sweeps can shorten the strips to 0.8 mm to keep 0.15 mm between
-sweeps and 0.4 mm between the sweeps and the field edge.
-Only closed isolation contours are generated, using G1 straight segments.
+passes at 50% overlap. Wider sweeps can shorten the strips to 0.8 mm to
+keep 0.15 mm between strip sweeps. The shallow square outline follows
+the strips. Its outer sweep stays inside the 5 × 5 mm field, with
+at least 0.02 mm between the perimeter and strip sweeps.
+Closed contours use G1 straight segments.
 Unused copper is retained. There are no drilling or laminate cut-through moves.
+**Frezuj obrys** includes the square by default. Clear it to cut the same strips
+without the square. The outline follows its saved passes after all strips.
+The shared plunge feed applies to both. Each depth repeats the same XY paths
+using the same Z map. Measurements calibrate the final depth with the saved
+trace pass list. A finishing pass may repeat the previous depth with its own
+feed and spindle setting. A marked pass waits before cutting at local X/Y zero
+and 2 mm above the measured surface, with the spindle off. Select
+**Uruchom przejazd** to continue. The milling estimate includes parking moves
+and excludes operator waiting time.
 
-The preview, probe rectangle and G-code use the same layout. Adjacent cutter
-sweeps have at least 0.15 mm separation. Test options whose sweep exceeds
-the available field are rejected before probing.
+The preview, probe rectangle and G-code use the same layout. Test options
+whose sweeps exceed the available field are rejected before probing.
 
 The initial X/Y is the lower left of the displayed probe rectangle, not the
 edge of the first copper strip. Keep that whole field over fresh copper and

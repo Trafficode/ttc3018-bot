@@ -17,13 +17,13 @@ class ProjectCycle:
     def status(self):
         return copy.deepcopy(self.record)
 
-    def reserve(self, setup_id, stage, datum_id, position, measure_only=False):
+    def reserve(self, setup_id, stage, datum_id, position, measure_only=False, *, auto_resume=False):
         if self.active():
             raise ValueError("Etap PCB jest już aktywny.")
         self.record = {"id": secrets.token_hex(16), "setupId": setup_id,
             "stage": stage, "datumId": datum_id, "position": list(position),
             "phase": "preparing", "active": True, "error": None,
-            "measureOnly": measure_only}
+                       "measureOnly": measure_only, "autoResume": auto_resume}
         self.probe = None
         self.lease = secrets.token_urlsafe(24)
         self.heartbeat_at = time.monotonic()

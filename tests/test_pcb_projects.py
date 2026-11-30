@@ -108,6 +108,8 @@ class FakeCam:
                 "processProfile": snapshot, "workflow": payload["workflow"],
                 "implementationHashes": implementation_hashes(),
                 "report": {"sequence": sequence}}
+        if "isolationOverlapPercent" in payload:
+            item["isolationOverlapPercent"] = payload["isolationOverlapPercent"]
         self.items[identity] = copy.deepcopy(item)
         self.directory(identity).mkdir()
         return item
@@ -172,15 +174,19 @@ class PcbProjectTests(unittest.TestCase):
         selected = profile()
         payload = {"packageId": self.package["id"], "stage": "isolation",
             "thicknessMm": 1.6, "profileId": selected["id"],
-            "fingerprint": selected["fingerprint"], "isolationPasses": 2}
+            "fingerprint": selected["fingerprint"], "isolationPasses": 2,
+            "isolationOverlapPercent": 75}
         run = self.store.prepare(payload)
         self.assertEqual(run["stageStates"]["isolation"]["isolationPasses"], 2)
         self.assertEqual(self.cam.get(run["stages"]["isolation"])[
-            "isolationPasses"], 2)
+            "isolationOverlapPercent"], 75)
+        self.assertEqual(run["stageStates"]["isolation"]["isolationOverlapPercent"], 75)
         self.cnc.connected = True
-        with self.assertRaisesRegex(ValueError, "Szerokość izolacji"):
-            self.store.load({"setupId": run["id"], "stage": "isolation",
-                "confirmedTool": True, "isolationPasses": 1})
+        for settings in ({"isolationPasses": 1}, {"isolationPasses": 2},
+                         {"isolationPasses": 2, "isolationOverlapPercent": 50}):
+            with self.assertRaisesRegex(ValueError, "Szerokość izolacji"):
+                self.store.load({"setupId": run["id"], "stage": "isolation",
+                    "confirmedTool": True, **settings})
         self.assertEqual(self.cnc.loads, 0)
         self.assertEqual(self.cnc.actions, [])
         for invalid in (True, 0, 3, "2"):

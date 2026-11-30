@@ -1,0 +1,66 @@
+"""Build restart boundaries for validated, surface-compensated PCB isolation."""
+
+from monitor.jobs import WORD, parse_program
+
+
+def track_checkpoints(source, execution):
+    """Associate each authored retract with its compensated execution line."""
+    tracks = []
+    start = None
+    spindle = None
+    for line in source["lines"]:
+        code = line["code"]
+        if code == "M5":
+            spindle = None
+        elif code.startswith("M3S"):
+            spindle = code
+        elif code.startswith("G0X"):
+            start = line
+        elif code.startswith("G0Z") and start is not None:
+            if spindle is None:
+                return []
+            words = dict(WORD.findall(start["code"]))
+            tracks.append({"first": start["source_line"], "last": line["source_line"],
+                           "spindle": spindle, "start": [float(words[a]) for a in "XY"]})
+            start = None
+    by_source = {line["source_line"]: i for i, line in enumerate(execution["lines"])}
+    first_by_source = {}
+    for i, line in enumerate(execution["lines"]):
+        first_by_source.setdefault(line["source_line"], i)
+    previous_end = -1
+    for track in tracks:
+        track["from"] = first_by_source[track["first"]]
+        track["to"] = by_source[track["last"]]
+        track["park"] = next((i for i in range(previous_end+1, track["from"]+1)
+                              if execution["lines"][i].get("park_entry")), None)
+        previous_end = track["to"]
+        safe = execution["lines"][track["to"]]["code"]
+        if not safe.startswith("G0Z"):
+            return []
+        track["clearance"] = safe
+    return tracks
+
+
+def checkpoint_execution(execution, tracks, first=0):
+    """Wait for the controller's motion queue at retracts before the next tor."""
+    lines = execution["lines"]
+    prefix = []
+    begin = 0
+    if first:
+        track = tracks[first]
+        begin = track["from"] if track["park"] is None else track["park"]
+        # Absolute modes, vertical clearance and spindle speed of this exact cut.
+        codes = ["G21G90G94G54", "M5", track["clearance"]]
+        if track["park"] is None and not any(line["code"].startswith("M3S") for line in lines[begin:track["to"]]):
+            codes += [track["spindle"], "G4P2"]
+        prefix = [{"code": code, "source_line": track["first"]} for code in codes]
+        parse_program(execution["name"], "\n".join(
+            [*codes, *(line["code"] for line in lines[begin:])]))
+    stream = prefix
+    checkpoints = {track["to"]: index+1 for index, track in enumerate(tracks[:-1])}
+    for index in range(begin, len(lines)):
+        stream.append(lines[index])
+        if index in checkpoints:
+            stream.append({"code": "G4P0.001", "source_line": lines[index]["source_line"],
+                           "checkpoint": checkpoints[index]})
+    return {**execution, "lines": stream}

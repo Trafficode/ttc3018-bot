@@ -14,6 +14,7 @@ from controller_fixture import Controller
 from monitor.compensation import compensate_program
 from monitor.feed import with_xy_feed
 from monitor.jobs import JobRunner, WORD, parse_program
+from monitor.milling_time import milling_motion
 from test_probes import Port
 
 
@@ -26,6 +27,19 @@ PROGRAM = (
 
 class FeedTests(unittest.TestCase):
     """Exercise modal changes that a simple F replacement would corrupt."""
+
+    def test_milling_estimate_tracks_distinct_feeds_dwell_and_clearance(self):
+        source = parse_program("time.nc", "\n".join([
+            "G21 G90 G94 G54", "G0 Z3", "M3 S300", "G4 P2", "G0 X0 Y0",
+            "G1 Z-0.05 F30", "G1 X3 F60", "G0 Z3", "G0 X0 Y4",
+            "M3 S600", "G4 P2", "G1 Z-0.1 F60", "G1 X4 F120", "G0 Z3", "M5", "M30",
+        ]))
+        motion = milling_motion(source)
+        self.assertAlmostEqual(motion["fixedSeconds"], 9.2)
+        self.assertEqual(motion["xyTravelMm"], 5)
+        self.assertEqual(motion["entries"], 2)
+        self.assertEqual(motion["entrySecondsPerMm"], 3)
+        self.assertAlmostEqual(motion["fixedRapidZMm"], .15)
 
     def test_controller_selects_feed_and_rejects_invalid_start(self):
         cnc = Controller()

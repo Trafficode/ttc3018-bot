@@ -75,7 +75,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_draft_and_completed_double_pass_measurements(self):
         draft = self.store.create({**CONFIG, "source": "settings", "name": "Szkic",
-                                   "corner_feed": 25})
+                                   "corner_feed": 25, "outline_feed": 40, "depth_passes": 2})
         self.store.select(draft["id"])
         store = ProfileStore(self.path)
         self.assertEqual(store.active, draft)
@@ -85,6 +85,7 @@ class ProfileTests(unittest.TestCase):
         trial = {**CONFIG, "trial_id": "coupon", "mode": "profile_test",
                  "state": "completed", "profile": identity,
                  "geometry": {"diameter_mm": .2, "step_mm": .1, "corner_feed_mm_min": 25,
+                              "depth_passes": 2,
                               "strip_widths": [.3, .5, 1]}}
         store.record(trial)
         payload = {"source": "profile_test", "profile_id": draft["id"],
@@ -99,6 +100,9 @@ class ProfileTests(unittest.TestCase):
         result = store.update(payload)
         self.assertFalse(result.get("draft"))
         self.assertEqual(result["corner_feed"], 25)
+        self.assertEqual(result["outline_feed"], 40)
+        self.assertEqual(result["depth_passes"], 2)
+        self.assertEqual(groove_evidence(result)["samples"][0]["depth_passes"], 2)
         self.assertEqual(groove_evidence(result)["samples"][0]["corner_feed_mm_min"], 25)
         self.assertAlmostEqual(groove_width(result), .21)
         self.assertEqual(result["observations"][0]["groove_measurement"],
@@ -107,7 +111,8 @@ class ProfileTests(unittest.TestCase):
         current = store.update({**CONFIG, "depth": .06, "source": "settings",
             "name": result["name"], "profile_id": result["id"],
             "profile_fingerprint": result["fingerprint"]})
-        self.assertTrue(current["draft"])
+        self.assertEqual(current["model"], result["model"])
+        self.assertEqual(current["observations"], result["observations"])
         self.assertNotIn("groove_verification", current)
         with self.assertRaises(ValueError):
             store.update({**payload, "profile_fingerprint": current["fingerprint"]})
@@ -126,6 +131,30 @@ class ProfileTests(unittest.TestCase):
         payload["profile_fingerprint"] = edited["fingerprint"]
         self.assertEqual(self.store.update(payload), edited)
         self.assertNotIn("corner_feed", self.store.update({**payload, "corner_feed": None}))
+
+    def test_depth_passes_validate_and_preserve_existing_calibration(self):
+        before = self.activate()
+        payload = {**CONFIG, "source": "settings", "name": before["name"],
+                   "profile_id": before["id"], "profile_fingerprint": before["fingerprint"]}
+        for invalid in (0, 5, 2.0, True, "2"):
+            with self.assertRaisesRegex(ValueError, "przejść w głąb"):
+                self.store.update({**payload, "depth_passes": invalid})
+        self.assertEqual(self.store.update({**payload, "depth_passes": 1}), before)
+        draft = self.store.update({**payload, "depth_passes": 4})
+        self.assertEqual(draft["depth_passes"], 4)
+        self.assertEqual(draft["model"], before["model"])
+        self.assertEqual(draft["observations"], before["observations"])
+        self.assertEqual(ProfileStore(self.path).active, draft)
+
+    def test_tool_geometry_change_keeps_measurements_but_preserves_cam_gate(self):
+        before = self.activate()
+        changed = self.store.update({**CONFIG, "tip": .2, "source": "settings",
+                                     "name": before["name"], "profile_id": before["id"],
+                                     "profile_fingerprint": before["fingerprint"]})
+        self.assertEqual(changed["observations"], before["observations"])
+        reloaded = ProfileStore(self.path)
+        self.assertEqual(reloaded.active, changed)
+        self.assertFalse(reloaded.status()["calibration_applicable"])
 
     def test_groove_confirmation_is_explicit_persistent_and_not_a_model_change(self):
         original = self.activate()
@@ -207,6 +236,80 @@ class ProfileTests(unittest.TestCase):
         self.assertNotIn("measured_width", saved["observations"][0])
         self.assertEqual(saved["groove_verification"]["evidence"], groove_evidence(saved))
         self.assertEqual(ProfileStore(self.path).active, saved)
+
+    def test_own_groove_calibrates_without_a_completed_test(self):
+        existing_trials = self.store.status()["trials"]
+        draft = self.store.create({**CONFIG, "source": "settings", "name": "Pomiar własny",
+                                   "depth_passes": 3, "corner_feed": 25})
+        self.store.select(draft["id"])
+        payload = {"source": "profile_measurement", "profile_id": draft["id"],
+                   "profile_fingerprint": draft["fingerprint"], "confirmed": True,
+                   "calibration_method": "groove", "measured_groove": .3,
+                   "passes": 2, "overlap_percent": 50, "used_diameter": .2,
+                   "groove_continuous": True}
+        for changes in ({"confirmed": False}, {"groove_continuous": False},
+                        {"used_diameter": 0}, {"passes": True}, {"overlap_percent": 20},
+                        {"profile_fingerprint": "stale"}):
+            with self.assertRaises(ValueError):
+                self.store.update({**payload, **changes})
+        self.assertEqual(self.store.active, draft)
+        saved = self.store.update(payload)
+        row = saved["observations"][0]
+        self.assertEqual(row["mode"], "manual_calibration")
+        self.assertNotIn("state", row)
+        self.assertNotIn("trial_id", row)
+        self.assertNotIn("width", row)
+        self.assertAlmostEqual(groove_width(saved), .2)
+        self.assertEqual(saved["depth_passes"], 3)
+        self.assertEqual(saved["conditions"], draft["conditions"])
+        self.assertEqual(saved["groove_verification"]["evidence"], groove_evidence(saved))
+        self.assertEqual(ProfileStore(self.path).active, saved)
+        self.assertEqual(self.store.status()["trials"], existing_trials)
+
+    def test_clear_calibration_keeps_settings_and_requires_confirmation(self):
+        draft = self.store.create({**CONFIG, "source": "settings", "name": "Frez V",
+                                   "depth_passes": 3, "corner_feed": 25, "outline_feed": 40})
+        self.store.select(draft["id"])
+        saved = self.store.update({
+            "source": "profile_measurement", "profile_id": draft["id"],
+            "profile_fingerprint": draft["fingerprint"], "confirmed": True,
+            "calibration_method": "groove", "measured_groove": .2,
+            "passes": 1, "overlap_percent": 0,
+        })
+        request = {"source": "clear_calibration", "profile_id": saved["id"],
+                   "profile_fingerprint": saved["fingerprint"]}
+        with self.assertRaises(ValueError):
+            self.store.update(request)
+        self.assertEqual(self.store.active, saved)
+        cleared = self.store.update({**request, "confirmed": True})
+        for key in ("id", "name", "depth", "conditions", "depth_passes",
+                    "corner_feed", "outline_feed"):
+            self.assertEqual(cleared[key], saved[key])
+        self.assertTrue(cleared["draft"])
+        self.assertIsNone(cleared["model"])
+        self.assertEqual(cleared["observations"], [])
+        self.assertNotIn("groove_verification", cleared)
+        self.assertNotEqual(cleared["fingerprint"], saved["fingerprint"])
+        self.assertEqual(ProfileStore(self.path).active, cleared)
+        with self.assertRaises(ValueError):
+            self.store.update({**request, "confirmed": True})
+
+    def test_own_strip_uses_current_profile_width_as_the_default_basis(self):
+        draft = self.store.create({**CONFIG, "source": "settings", "name": "Pasek"})
+        self.store.select(draft["id"])
+        nominal = tool_diameter(CONFIG, CONFIG["depth"])
+        payload = {"source": "profile_measurement", "profile_id": draft["id"],
+                   "profile_fingerprint": draft["fingerprint"], "confirmed": True,
+                   "calibration_method": "strip", "width": .5, "strip_orientation": "vertical",
+                   "measured_width": .45, "passes": 1, "overlap_percent": 0}
+        first = self.store.update(payload)
+        self.assertAlmostEqual(groove_width(first), nominal + .05)
+        self.assertNotIn("groove_verification", first)
+        # A second measurement uses the width that generated its paths.
+        second = self.store.update({**payload, "profile_fingerprint": first["fingerprint"],
+                                    "measured_width": .49})
+        self.assertAlmostEqual(groove_width(second), nominal + .06)
+        self.assertEqual(ProfileStore(self.path).active, second)
 
     def test_divergent_optional_measurement_requires_ack_and_is_not_in_the_model(self):
         for method, expected in (("groove", .15), ("strip", .354)):

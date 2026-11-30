@@ -107,6 +107,157 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertTrue(stage['done'])
         self.assertFalse(stage['loaded'])
 
+    def test_marked_pass_parks_at_zero_and_requires_explicit_start(self):
+        from monitor.isolation_recovery import checkpoint_execution
+        self.cnc.transport = "wifi"
+        self.isolation = self.cnc.calibration.profiles.update({
+            **self.isolation["conditions"], "source": "settings", "profile_id": self.isolation["id"],
+            "profile_fingerprint": self.isolation["fingerprint"],
+            "cut_passes": [{"depth": .08, "feed": 60, "power": 300},
+                           {"depth": .08, "feed": 85, "power": 350, "stop_before": True}],
+        })
+        make_program = self.fixture.cam.program
+
+        def two_passes(*args):
+            program = make_program(*args)
+            lead, cut = program["content"].split("G0 X0 Y0", 1)
+            cut = "G0 X0 Y0" + cut.removesuffix("M5\nM30").replace("S350", "S300").replace("F85", "F60")
+            program["content"] = (lead + "; BARK_BEETLE_PASS isolation 1 0\n" + cut
+                                  + "; BARK_BEETLE_PASS isolation 2 1\n"
+                                  + cut.replace("S300", "S350").replace("F60", "F85")
+                                  + "M5\nM30")
+            return program
+
+        self.fixture.cam.program = two_passes
+        self.store.execute(self.request())
+        self.wait_phase("probing")
+        self.complete_probe()
+        self.cnc.project_cycle.tick(self.cnc)
+        runner = self.cnc.jobs
+        self.assertTrue(runner.active(), self.cnc.project_cycle.status())
+        index = next(i for i, line in enumerate(runner.execution["lines"]) if "park_pass" in line)
+        self.assertEqual([line["code"] for line in runner.execution["lines"][index-4:index]],
+                         ["G0Z3.0000", "M5", "G1X0.0000Y0.0000F100", "G0Z2.0000"])
+        saved = self.cnc.isolation_recovery
+        recovered = checkpoint_execution(saved["execution"], saved["tracks"], 1)
+        self.assertEqual(sum("park_pass" in line for line in recovered["lines"]), 1)
+        runner.pending = runner.acknowledged = index
+        runner.pending_at = time.monotonic()
+        self.cnc.port.receive += b"ok\n<Idle|MPos:0,0,7|WCO:0,0,5>\n"
+        runner.tick(self.cnc)
+        self.assertEqual(runner.state, "paused")
+        self.assertEqual(runner.status()["parked_pass"], {"kind": "isolation", "number": 2})
+        before = self.cnc.port.writes[:]
+        runner.tick(self.cnc)
+        self.assertEqual(before, self.cnc.port.writes)
+        with self.assertRaises(ValueError):
+            self.cnc.action("job_resume", {"job_id": runner.job_id, "confirmed": True})
+        payload = {"job_id": runner.job_id, "confirmed": True, "pass_kind": "isolation", "pass_number": 2}
+        with self.assertRaises(ValueError):
+            self.cnc.action("job_pass_start", {**payload, "pass_number": 1})
+        self.cnc.action("job_pass_start", payload)
+        self.assertIsNone(runner.status()["parked_pass"])
+        self.assertTrue(self.cnc.surface.valid)
+        runner.tick(self.cnc)
+        self.assertNotIn(b"~", self.cnc.port.writes)
+        self.assertIn(b"G0Z3.0000\n", self.cnc.port.writes[len(before):])
+
+    def test_tcp_recovery_counts_only_completed_tracks_and_reuses_the_exact_map(self):
+        self.cnc.transport = "wifi"
+        make_program = self.fixture.cam.program
+
+        def two_tracks(*args):
+            program = make_program(*args)
+            program["content"] = program["content"].replace(
+                "G0 Z3\nM5", "G0 Z3\nG0 X1 Y1\nG1 Z-0.08 F5\nG1 X3 Y1 F60\nG0 Z3\nM5")
+            return program
+
+        self.fixture.cam.program = two_tracks
+        self.store.execute(self.request())
+        self.wait_phase("probing")
+        self.complete_probe()
+        self.cnc.project_cycle.tick(self.cnc)
+        runner = self.cnc.jobs
+        lines = runner.execution["lines"]
+        marker = next(i for i, line in enumerate(lines) if line.get("checkpoint") == 1)
+        runner.pending, runner.acknowledged = marker, marker
+        runner.pending_at = time.monotonic()
+        self.cnc.port.receive += b"ok\n"
+        runner.tick(self.cnc)
+        self.assertEqual(runner.checkpoint, 0)
+        self.assertIsNone(runner.pending)
+        self.cnc.port.receive += b"<Run|MPos:0,10,8|WCO:0,0,5>\n"
+        runner.tick(self.cnc)
+        self.assertEqual(runner.checkpoint, 0)
+        self.cnc.port.receive += b"<Idle|MPos:0,10,8|WCO:0,0,5>\n"
+        runner.tick(self.cnc)
+        self.assertEqual(runner.checkpoint, 1)
+        self.assertIsNone(runner.pending)
+        runner.tick(self.cnc)
+        self.assertIsNotNone(runner.pending)
+        map_id = self.cnc.surface.map_id
+        with self.assertLogs(level="WARNING") as logs:
+            runner.abort(self.cnc, "connection lost", failure="tcp")
+        self.assertIn("completed_tracks=1", logs.output[0])
+        self.assertTrue(self.cnc.status()["project_recovery"]["reason"])
+        self.assertFalse(self.cnc.surface.valid)
+        self.cnc.port = Port()
+        self.cnc.transport = "wifi"
+        self.cnc._accept_status("<Idle|MPos:0,10,9|WCO:0,0,5>")
+        recovery = self.cnc.status()["project_recovery"]
+        self.assertEqual(recovery["track"], 2)
+        self.assertTrue(recovery["requiresReference"])
+        self.assertEqual(recovery["point"], [1, 1])
+        payload = {"recovery_id": recovery["id"], "confirmed": True}
+        with self.assertRaisesRegex(ValueError, "odniesienie"):
+            self.cnc.action("project_recover", payload)
+        self.cnc._accept_status("<Idle|MPos:0,10,9|WCO:0,0,5.2>")
+        with self.assertRaisesRegex(ValueError, "Zera"):
+            self.cnc.action("project_recover", {**payload, "reference_verified": True})
+        self.cnc._accept_status("<Idle|MPos:0,10,9|WCO:0,0,5>")
+        result = self.cnc.action("project_recover", {**payload, "reference_verified": True})
+        self.assertIn("project_cycle_lease", result)
+        self.assertTrue(self.cnc.surface.valid)
+        self.assertEqual(self.cnc.surface.map_id, map_id)
+        self.assertEqual(runner.execution["lines"][-len(lines[marker+1:]):], lines[marker+1:])
+        self.assertEqual(self.cnc.port.writes, [])
+        self.assertIsNone(self.cnc.status()["project_recovery"])
+        runner.state = "completed"
+        self.cnc.project_cycle.tick(self.cnc)
+        self.assertTrue(self.store.state(self.store.read(self.run["id"]))["stageStates"]["isolation"]["done"])
+
+    def test_automatic_tcp_resume_requires_opt_in_a_verified_boundary_and_the_live_owner(self):
+        self.cnc.transport = "wifi"
+        saved_settings = self.cnc.action("probe_settings_save", {
+            **self.cnc.probe_settings.status(), "tcp_auto_resume": True,
+        })
+        started = self.store.execute(self.request(probe_settings_revision=saved_settings["revision"]))
+        self.wait_phase("probing")
+        self.complete_probe()
+        self.cnc.project_cycle.tick(self.cnc)
+        self.cnc.jobs.checkpoint_idle = True
+        self.cnc.jobs.abort(self.cnc, "TCP lost", failure="tcp")
+        saved = self.cnc.isolation_recovery["interruption"]
+        self.assertTrue(self.cnc.status()["project_recovery"]["autoPending"])
+        with self.assertRaises(ValueError):
+            self.cnc.action("project_cycle_heartbeat", {"lease": "observer"})
+        self.cnc.action("project_cycle_heartbeat", {"lease": started["project_cycle_lease"]})
+
+        def reconnect(transport):
+            self.cnc.transport = transport
+            self.cnc.port = Port()
+            self.cnc._accept_status("<Idle|MPos:10,10,8|WCO:0,0,5>")
+
+        self.cnc.tcp_retry_at = time.monotonic()-1
+        with patch.object(self.cnc, "connect", side_effect=reconnect) as connect:
+            self.cnc.tick_tcp_retry()
+        connect.assert_called_once_with("wifi")
+        self.assertEqual(self.cnc.tcp_events["resumes"], 1)
+        self.assertEqual(self.cnc.project_cycle.lease, saved["auto_lease"])
+        self.assertEqual(self.cnc.project_cycle.lease, started["project_cycle_lease"])
+        self.assertEqual(self.cnc.jobs.state, "running")
+        self.assertEqual(self.cnc.port.writes, [])
+
     def test_drilling_runs_only_one_diameter_and_requires_another_explicit_start(self):
         self.store.execute(self.request('drilling'));self.wait_phase('probing')
         self.assertIs(self.cnc.last_probe,self.cnc.probe)
@@ -255,7 +406,7 @@ class ProjectCycleTests(unittest.TestCase):
         self.complete_probe();self.cnc.project_cycle.tick(self.cnc)
         self.assertEqual(self.cnc.project_cycle.record['phase'],'cutting')
 
-    def test_pass_mode_change_reprepares_and_invalidates_old_copper_acceptance(self):
+    def test_overlap_change_reprepares_and_invalidates_old_copper_acceptance(self):
         original=self.fixture.cam.start
         def with_review(*args):
             item=original(*args)
@@ -264,15 +415,17 @@ class ProjectCycleTests(unittest.TestCase):
                 'removedAreaMm2':.12}
             return item
         self.fixture.cam.start=with_review
-        self.store.execute(self.request(isolationPasses=1));self.wait_phase('review')
+        self.store.execute(self.request(isolationPasses=2, isolationOverlapPercent=50))
+        self.wait_phase('review')
         first=next(iter(self.fixture.cam.items.values()))
         accepted={'camId':first['id'],'reviewId':'same-fixture-review'}
-        self.store.execute(self.request(isolationPasses=2,
+        self.store.execute(self.request(isolationPasses=2, isolationOverlapPercent=75,
                                        acceptedPadTrim=accepted))
         self.wait_phase('review')
         self.assertEqual(len(self.fixture.cam.items),2)
         item=list(self.fixture.cam.items.values())[-1]
         self.assertEqual(item['isolationPasses'],2)
+        self.assertEqual(item['isolationOverlapPercent'],75)
         self.assertEqual(self.cnc.port.writes,[])
         self.assertIsNone(self.cnc.jobs.job_id)
 

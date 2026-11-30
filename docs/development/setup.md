@@ -59,6 +59,20 @@ fingerprint in its local terminal with
 Use `IdentitiesOnly=yes`, `BatchMode=yes` and `StrictHostKeyChecking=yes`.
 Do not disable host-key checks to resolve a connection error.
 
+## CNC connection
+
+On CNC-Boot the MKS DLC32 V2.1 uses its existing `1.1h.20250722` firmware
+in Wi-Fi station mode. The panel defaults to `192.168.1.20:23` (raw GRBL
+over TCP). Keep that endpoint on the private local network. The browser
+continues to reach the Pi through Tailscale.
+
+Open **Połącz**, choose Wi-Fi or USB, and confirm. USB remains available
+as an explicit option. The service opens one link at a time. A lost link
+ends streaming and invalidates the live work position. Station settings
+control automatic TCP reconnect and resume. Resume uses a verified checkpoint
+for trace isolation with the original work offsets and height map. Initial
+acceptance covers status and position with the machine stationary.
+
 ## Persistent, read-only CNC diagnostics
 
 The monitor's stdout/stderr is already collected by the system journal. On the

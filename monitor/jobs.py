@@ -5,6 +5,7 @@
 # ---------------------------------------------------------------------------
 """Upload never touches USB; only explicit operator start/resume runs code."""
 
+import logging
 import math
 import re
 import secrets
@@ -43,6 +44,8 @@ def parse_program(name, content):
     max_power = 0
     z_feeds = set()
     cam_profile = None
+    v_outline_start = None
+    pass_starts = []
     for number, raw in enumerate(content.splitlines(), 1):
         if not raw.isascii() or any(
             ord(char) < 32 and char != "\t" for char in raw
@@ -56,6 +59,17 @@ def parse_program(name, content):
             if match is None or cam_profile is not None or lines:
                 raise ValueError("Niepoprawny nagłówek profilu CAM.")
             cam_profile = {"id": match[1], "fingerprint": match[2]}
+        if raw.strip() == "; BARK_BEETLE_V_OUTLINE":
+            if not cam_profile or v_outline_start is not None or not lines:
+                raise ValueError("Niepoprawny nagłówek obrysu frezem V.")
+            v_outline_start = len(lines)
+        marker = re.fullmatch(r"; BARK_BEETLE_PASS (isolation|outline) ([1-4]) ([01])", raw.strip())
+        if marker:
+            kind, ordinal, stop = marker.groups()
+            if pass_starts and pass_starts[-1]["index"] == len(lines):
+                raise ValueError("Brak poleceń między przejazdami.")
+            pass_starts.append({"index": len(lines), "kind": kind,
+                                "number": int(ordinal), "stop": stop == "1"})
         raw = raw.split(";", 1)[0]
         raw = re.sub(r"\([^()]*\)", "", raw)
         if "(" in raw or ")" in raw:
@@ -165,13 +179,17 @@ def parse_program(name, content):
         raise ValueError(
             "Wymagana osobna linia M5 i wyłączone wrzeciono na końcu."
         )
+    if pass_starts and pass_starts[-1]["index"] >= len(lines):
+        raise ValueError("Brak poleceń po znaczniku przejazdu.")
     for axis, maximum in (("X", 300), ("Y", 180), ("Z", 20)):
         low, high = bounds[axis]
         if low is not None and (low < -maximum or high > maximum):
             raise ValueError(f"Zakres {axis} przekracza limit ±{maximum} mm.")
     return {"name": name, "lines": lines, "bounds_mm": bounds,
             "max_feed": max_feed, "max_power": max_power,
-            "z_feeds": sorted(z_feeds), "cam_profile": cam_profile}
+            "z_feeds": sorted(z_feeds), "cam_profile": cam_profile,
+            **({"v_outline_start": v_outline_start} if v_outline_start is not None else {}),
+            **({"pass_starts": pass_starts} if pass_starts else {})}
 
 
 class JobRunner:
@@ -194,6 +212,11 @@ class JobRunner:
         self.receive = b""
         self.waiting_resume = False
         self.error_line = None
+        self.checkpoint = 0
+        self.wait_checkpoint = None
+        self.checkpoint_idle = False
+        self.wait_park = None
+        self.parked = None
 
     def active(self):
         """Include held/draining jobs, so manual commands cannot interleave."""
@@ -214,7 +237,7 @@ class JobRunner:
             self.pending = None
             self.error_line = None
 
-    def start(self, job_id, execution=None):
+    def start(self, job_id, execution=None, *, checkpoint=0):
         """Create a fresh browser lease; starting never happens implicitly."""
         with self.lock:
             if self.state not in ("ready", "completed", "stopped", "failed"):
@@ -231,6 +254,11 @@ class JobRunner:
             self.error_line = None
             self.waiting_resume = False
             self.query_at = 0
+            self.checkpoint = checkpoint
+            self.wait_checkpoint = None
+            self.checkpoint_idle = False
+            self.wait_park = None
+            self.parked = None
             self.lease = secrets.token_urlsafe(24)
             self.heartbeat_at = time.monotonic()
             return {"lease": self.lease}
@@ -249,6 +277,7 @@ class JobRunner:
             self.error = None
             self.error_line = None
             self.lease = None
+            self.parked = None
 
     def control(self, action, job_id=None):
         """Queue hold, explicit resume or abort for the serial worker."""
@@ -257,7 +286,14 @@ class JobRunner:
                 self.requested = "pause"
                 self.state = "pausing"
                 self.waiting_resume = False
-            elif action == "resume" and self.state == "paused":
+            elif action == "pass_start" and self.state == "paused" and self.parked:
+                if job_id != self.job_id:
+                    raise ValueError("Program się zmienił.")
+                self.parked = None
+                self.state = "running"
+                self.heartbeat_at = time.monotonic()
+                return {"lease": self.lease}
+            elif action == "resume" and self.state == "paused" and not self.parked:
                 if job_id != self.job_id:
                     raise ValueError("Plik się zmienił.")
                 self.requested = "resume"
@@ -291,6 +327,8 @@ class JobRunner:
                 "id": self.job_id, "state": self.state,
                 "name": program["name"] if program else None,
                 "total": total, "acknowledged": self.acknowledged,
+                "parked_pass": ({key: self.parked[key] for key in ("number", "kind")}
+                                if self.parked else None),
                 "source_line": source_line, "error": self.error,
                 "bounds_mm": program["bounds_mm"] if program else None,
                 "max_feed": program["max_feed"] if program else None,
@@ -305,14 +343,18 @@ class JobRunner:
                 if self.program else [],
             }
 
-    def abort(self, controller, reason, state="failed"):
+    def abort(self, controller, reason, state="failed", *, failure=None):
         """Attempt GRBL hold/reset, discard the stream and require reconnect."""
         with self.lock:
+            report = controller.report or {}
+            was_running = self.state == "running"
+            reset = "unavailable"
             try:
                 if controller.port is not None:
                     controller.port.write(b"!\x18")
-            except Exception:
-                pass  # Lost USB cannot guarantee machine or spindle stop.
+                    reset = "sent"
+            except Exception as error:
+                reset = type(error).__name__
             self.state = state
             if self.pending is not None and self.program:
                 program = self.execution or self.program
@@ -321,10 +363,22 @@ class JobRunner:
             self.error = reason + (
                 " Sprawdź wrzeciono; połącz i ustaw zero ponownie."
             )
+            logging.warning(
+                "CNC job interrupted: id=%s transport=%s cause=%s detail=%s "
+                "last_state=%s work_position=%s machine_position=%s status_age_s=%s "
+                "accepted=%s source_line=%s completed_tracks=%s stop_reset=%s",
+                self.job_id, controller.transport, failure or state, reason, report.get("state"),
+                report.get("position"), report.get("MPos"),
+                round(time.monotonic()-controller.report_time, 3) if controller.report_time is not None else None,
+                self.acknowledged, self.error_line, self.checkpoint, reset,
+            )
+            if failure in ("tcp", "status_timeout"):
+                controller.save_isolation_interruption(self, failure, reason, was_running)
             self.pending = None
+            self.parked = None
             self.requested = None
             self.lease = None
-            controller._close(self.error)
+            controller._close(self.error, link_failure=failure in ("tcp", "status_timeout"))
 
     def tick(self, controller):
         """Nonblocking send-response pump, called only by the serial owner."""
@@ -333,9 +387,10 @@ class JobRunner:
                 return
             now = time.monotonic()
             if controller.port is None:
-                self.abort(controller, "Utrata połączenia USB.")
+                self.abort(controller, "Utrata połączenia ze sterownikiem CNC.")
                 return
             try:
+                checkpoint_confirmed = False
                 if self.requested == "stop":
                     self.abort(controller, "Przerwano zadanie.", "stopped")
                     return
@@ -376,6 +431,18 @@ class JobRunner:
                                 raise RuntimeError(
                                     "Nieoczekiwany stan: " + machine
                                 )
+                            if self.wait_checkpoint is not None and machine == "Idle":
+                                self.checkpoint = self.wait_checkpoint
+                                self.wait_checkpoint = None
+                                self.checkpoint_idle = True
+                                checkpoint_confirmed = True
+                            if self.wait_park is not None and machine == "Idle":
+                                parked = self.wait_park
+                                position = controller.report["position"]
+                                if position is None or any(abs(a-b) > .01 for a, b in zip(position, parked["position"])):
+                                    raise RuntimeError("Nie potwierdzono pozycji oczekiwania.")
+                                self.parked, self.wait_park = parked, None
+                                self.state = "paused"
                             if self.state == "pausing" and machine in (
                                 "Hold:0", "Idle"
                             ):
@@ -401,6 +468,13 @@ class JobRunner:
                                 raise RuntimeError(
                                     "Nieoczekiwane potwierdzenie."
                                 )
+                            command = (self.execution or self.program)["lines"][self.pending]
+                            if "checkpoint" in command:
+                                self.wait_checkpoint = command["checkpoint"]
+                                self.query_at = 0
+                            if "park_pass" in command:
+                                self.wait_park = command["park_pass"]
+                                self.query_at = 0
                             self.acknowledged += 1
                             self.pending = None
                         elif line.startswith(("error:", "ALARM:", "Grbl")):
@@ -411,13 +485,16 @@ class JobRunner:
                 if controller.report_time is None or (
                     now - controller.report_time > 3
                 ):
-                    raise RuntimeError("Brak aktualnego statusu CNC.")
-                if self.pending is not None and self.state == "running":
+                    self.abort(controller, "Brak aktualnego statusu CNC przez 3 s.",
+                               failure="status_timeout")
+                    return
+                if (self.pending is not None or self.wait_checkpoint is not None or self.wait_park is not None) and self.state == "running":
                     if now - self.pending_at > 120:
                         raise RuntimeError(
                             "Brak potwierdzenia linii; bez ponawiania."
                         )
-                if self.state == "running" and self.pending is None:
+                if (not checkpoint_confirmed and self.state == "running" and self.pending is None
+                    and self.wait_checkpoint is None and self.wait_park is None):
                     commands = (self.execution or self.program)["lines"]
                     if self.acknowledged == len(commands):
                         # ok means accepted; only a subsequent Idle means done.
@@ -425,8 +502,11 @@ class JobRunner:
                     else:
                         self.pending = self.acknowledged
                         code = commands[self.pending]["code"] + "\n"
+                        self.checkpoint_idle = False
                         controller.port.write(code.encode("ascii"))
                         self.pending_at = now
+            except OSError as error:
+                self.abort(controller, str(error), failure="tcp" if controller.transport == "wifi" else "io")
             except Exception as error:
                 self.abort(controller, str(error))
 

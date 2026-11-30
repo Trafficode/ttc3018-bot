@@ -20,7 +20,7 @@ import threading
 from monitor.jobs import parse_program
 from monitor.library import HASH, digest
 from monitor.profiles import check_cam_program, fingerprint
-from monitor.isolation import validate_isolation_passes
+from monitor.isolation import isolation_settings
 
 ENGINE = "bark-planar-isolation/1;gerbonara/1.6.3;shapely/2.2.0"
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,7 +31,7 @@ def implementation_hashes():
     return {name: digest((ROOT / "monitor" / name).read_bytes())
             for name in ("cam_geometry.py", "cam_worker.py", "jobs.py",
                          "profiles.py", "pcb_flow.py", "project_bundle.py",
-                         "isolation.py")}
+                         "isolation.py", "milling_time.py", "pass_parking.py")}
 
 
 def write_json(filename, value):
@@ -162,8 +162,7 @@ class CamCollection:
                    "profile": copy.deepcopy(profile) if needs_isolation else {},
                    "clearanceMm": clearance, "engine": ENGINE}
         if needs_isolation:
-            request["isolationPasses"] = validate_isolation_passes(
-                payload.get("isolationPasses", 1))
+            request.update(isolation_settings(payload))
         if payload.get("allowPadTrim") is not None:
             if type(payload["allowPadTrim"]) is not bool or not needs_isolation:
                 raise ValueError("Zwężanie padów dotyczy tylko izolacji PCB.")

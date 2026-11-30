@@ -25,10 +25,11 @@ cutting off controls. Touch jog buttons are at least 48 pixels across, with Z
 separated from X/Y. Step selection uses 0.1, 1 and 10 mm radio buttons.
 Tab and step changes do not send hardware commands. Disconnected controls
 stay disabled; file upload works without USB and Start requires CNC.
-The manual panel opens USB only through an explicit Connect action. It owns
-one exclusive 115200-baud connection with DTR/RTS low. Opening can still reset
-hardware. This firmware emitted startup banners at about 2.6 and 5 seconds;
-explicit connection waits seven seconds before querying it. It reads status,
+The manual panel opens one link only after an explicit Connect action.
+Wi-Fi is the default and connects directly to `192.168.1.20:23`. USB is
+an alternative with an exclusive 115200-baud connection and DTR/RTS low.
+Opening USB can still reset the controller, so the panel waits seven seconds
+on USB before querying it. Both transports read status,
 firmware, settings and modal state without changing
 settings. Expected spindle scale is 1000 and laser mode is disabled.
 Manual controls: one-axis jog (up to 10 mm, 1–300 mm/min), G54 material zero
@@ -86,6 +87,13 @@ This uses the existing service, not competing hardware readers.
 If `journalctl --user` has no journal files on Raspberry Pi OS, use the system
 journal filter in the table; it was verified on this host with the `adm` group.
 
+The header shows USB removals and returns for the CNC adapter since the page
+loaded. The service observes udev tty events and checks the device path again
+1, 3 and 6 seconds after removal. Reloading only resets the displayed counts.
+USB events remain in the monitor journal. Changing the connection method
+requires an explicit disconnect and connect. A stopped test cannot resume
+over a new connection.
+
 Sensor test returns success after three valid reads, failure otherwise. It retries
 up to ten times, 2.5 seconds apart, with a 40-second process limit. JSON
 (JavaScript Object Notation) records include a UTC timestamp and units.
@@ -118,6 +126,24 @@ To remove only this private Serve route use
 Linger may also support other user services; do not disable it indiscriminately.
 
 ## Operator dialogs and messages
+
+After a Wi-Fi/TCP interruption during project trace isolation, use the resume
+button in the same stage. The blue marker is the start of the first unconfirmed
+track. The panel waits for work coordinates and Idle, checks the original work
+offsets, and reuses the compensation from that run. Confirm that the board,
+fixture and tool are unchanged. If prompted, verify X/Y and the Z reference
+physically before confirming. An uncertain or changed reference must be resolved
+at the machine. The restart point is held for the current service session.
+
+The monitor journal records the failure type, last reported position, accepted
+commands, last completed track and the attempt to stop/reset the controller.
+Station settings allow travel clearance from 0.5 to 10 mm and can disable
+automatic TCP reconnect. Up to ten reconnect attempts are spaced two seconds
+apart. The header shows link losses, restored connections and resumed cuts
+since the page was opened. The operator can enable automatic resume for trace
+isolation in the station settings. It requires the same live browser session, a
+confirmed stopped position between tracks, unchanged work offsets and the
+original map. If loss occurs mid-track, the panel offers manual recovery.
 
 Connection, disconnection, Start, Resume, material-zero changes and spindle start
 use an in-panel confirmation dialog. Initial focus is Cancel; Escape cancels.

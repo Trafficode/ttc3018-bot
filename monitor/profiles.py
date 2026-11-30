@@ -12,13 +12,17 @@ import math
 import secrets
 from datetime import datetime, timezone
 
-from monitor.jobs import WORD
+from monitor.jobs import WORD, parse_program
 
 
 CONDITIONS = ("tip", "angle", "feed", "plunge", "power")
-CONDITION_LIMITS = {"tip": (.01, .5), "angle": (10, 90), "feed": (10, 300),
+OPTIONAL_FEEDS = ("corner_feed", "outline_feed")
+OUTLINE_SETTINGS = ("outline_power", "outline_depth")
+CONDITION_LIMITS = {"tip": (.01, .5), "angle": (10, 90), "feed": (1, 300),
                     "plunge": (1, 100), "power": (1, 1000)}
 GROOVE_AGREEMENT_MM = .02
+PROFILE_STRIP_WIDTHS = (.3, .5)
+PROFILE_TEST_OVERLAPS = (25, 50, 75)
 DEFAULT = {"id": "default", "name": "Domyślny", "model": None,
            "fingerprint": "default", "depth": .05,
            "conditions": {"tip": .1, "angle": 30, "feed": 100,
@@ -131,17 +135,27 @@ def fingerprint(profile):
 def groove_evidence(profile):
     """Bind the operator's measurement to all calibration inputs, not a name."""
     return {"depth": profile["depth"], "conditions": profile["conditions"],
+            **({"cut_passes": profile["cut_passes"]} if "cut_passes" in profile else {}),
             "samples": [{**({"groove_measurement": row["groove_measurement"]}
                             if "groove_measurement" in row else {}),
                          **({"calibration_method": row["calibration_method"]}
                             if "calibration_method" in row else {}),
-                         "depth": row["depth"], "width": row["width"],
+                         "depth": row["depth"],
+                         **({"width": row["width"]} if "width" in row else {}),
                          **({"measured_width": row["measured_width"]}
                             if "measured_width" in row else {}),
                          **({"strip_orientation": row["strip_orientation"]}
                             if "strip_orientation" in row else {}),
                          **({"corner_feed_mm_min": row["geometry"]["corner_feed_mm_min"]}
                             if "corner_feed_mm_min" in row["geometry"] else {}),
+                         **({"depth_passes": row["geometry"]["depth_passes"]}
+                            if "depth_passes" in row["geometry"] else {}),
+                         **({"manual_geometry": {
+                             key: row["geometry"][key] for key in (
+                                 "passes", "overlap_percent", "step_mm",
+                                 "outline_feed_mm_min"
+                             ) if key in row["geometry"]
+                         }} if row.get("mode") == "manual_calibration" else {}),
                          "used_diameter": row["geometry"]["diameter_mm"]}
                         for row in profile["observations"]]}
 
@@ -173,9 +187,86 @@ def validate_depth(depth, model):
                          "wpisz poprawną wartość 0,01–0,3 mm.")
 
 
+def calibration_applies(profile, depth):
+    model = profile.get("model")
+    rows = profile.get("observations", [])
+    if not model or (rows and any(profile["conditions"][key] != rows[0][key]
+                                  for key in ("tip", "angle"))):
+        return False
+    try:
+        validate_depth(depth, model)
+    except ValueError:
+        return False
+    return True
+
+
+def v_outline_parameters(profile):
+    conditions = profile["conditions"]
+    return (profile.get("outline_depth") or profile["depth"],
+            profile.get("outline_feed") or conditions["feed"],
+            profile.get("outline_power") or conditions["power"])
+
+
 def validate_corner_feed(value, straight_feed):
     if value is not None and (not finite(value) or not 1 <= value <= straight_feed):
         raise ValueError("Posuw na zakrętach: od 1 mm/min do posuwu XY.")
+
+
+def validate_outline_feed(value):
+    if value is not None and (not finite(value) or not 1 <= value <= 300):
+        raise ValueError("Posuw obrysu: od 1 do 300 mm/min.")
+
+
+def validate_depth_passes(value):
+    if type(value) is not int or value not in (1, 2, 3, 4):
+        raise ValueError("Wybierz od 1 do 4 przejść w głąb.")
+    return value
+
+
+def depth_levels(depth, passes=1):
+    """Divide the final depth into equal steps at NC coordinate precision."""
+    count = validate_depth_passes(passes)
+    return [round(depth * index / count, 5) for index in range(1, count + 1)]
+
+
+def cut_schedule(profile):
+    if "cut_passes" in profile:
+        return profile["cut_passes"]
+    conditions = profile["conditions"]
+    return [{"depth": depth, "feed": conditions["feed"], "power": conditions["power"]}
+            for depth in depth_levels(profile["depth"], profile.get("depth_passes", 1))]
+
+
+def v_outline_schedule(profile, *, test=False):
+    if profile.get("outline_passes"):
+        return profile["outline_passes"]
+    if not test and profile.get("outline_feed") is None:
+        return []
+    depth, feed, power = v_outline_parameters(profile)
+    return [{"depth": depth, "feed": feed, "power": power}]
+
+
+def validate_schedule(rows, *, optional=False):
+    if not isinstance(rows, list) or len(rows) not in (range(5) if optional else range(1, 5)):
+        raise ValueError("Lista przejazdów wymaga od 1 do 4 pozycji.")
+    result = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Niepoprawny przejazd frezowania.")
+        stop = row.get("stop_before", False)
+        if type(stop) is not bool:
+            raise ValueError("Niepoprawne ustawienie zatrzymania przed przejazdem.")
+        result.append({
+            "depth": round(number_in_range(row.get("depth"), "Głębokość przejazdu", .001, .3), 5),
+            "feed": number_in_range(row.get("feed"), "Posuw XY", 1, 300),
+            "power": number_in_range(row.get("power"), "Obroty wrzeciona", 1, 1000),
+            **({"stop_before": True} if stop else {}),
+        })
+    if result and (result[-1]["depth"] < .01 or any(
+        a["depth"] > b["depth"] for a, b in zip(result, result[1:])
+    )):
+        raise ValueError("Głębokości nie mogą maleć. Końcowa głębokość to co najmniej 0,01 mm.")
+    return result
 
 
 def profile_settings(payload):
@@ -184,15 +275,38 @@ def profile_settings(payload):
         raise ValueError("Nazwa profilu: 1–40 znaków.")
     if any(ord(char) < 32 for char in name):
         raise ValueError("Niepoprawna nazwa profilu.")
+    schedule = validate_schedule(payload["cut_passes"]) if payload.get("cut_passes") is not None else None
+    outline = validate_schedule(payload["outline_passes"], optional=True) if "outline_passes" in payload else None
+    if schedule:
+        payload = {**payload, **schedule[-1], "depth_passes": len(schedule)}
+    if outline is not None:
+        payload = {**payload, **{f"outline_{key}": outline[-1][key] if outline else None
+                                  for key in ("depth", "feed", "power")}}
     depth = payload.get("depth")
     if not finite(depth) or not .01 <= depth <= .3:
         raise ValueError("Zagłębienie: zakres 0,01–0,3 mm.")
     conditions = cutting_conditions(payload)
     corner_feed = payload.get("corner_feed")
     validate_corner_feed(corner_feed, conditions["feed"])
+    outline_feed = payload.get("outline_feed")
+    validate_outline_feed(outline_feed)
+    depth_passes = validate_depth_passes(payload.get("depth_passes", 1))
     result = {"name": name.strip(), "depth": float(depth), "conditions": conditions}
     if corner_feed is not None:
         result["corner_feed"] = float(corner_feed)
+    if outline_feed is not None:
+        result["outline_feed"] = float(outline_feed)
+    for key, low, high in (("outline_depth", .01, .3), ("outline_power", 1, 1000),
+                           ("cleanup_feed", 1, 300)):
+        value = payload.get(key)
+        if value is not None:
+            result[key] = number_in_range(value, key, low, high)
+    if depth_passes > 1:
+        result["depth_passes"] = depth_passes
+    if schedule:
+        result["cut_passes"] = schedule
+    if outline is not None:
+        result["outline_passes"] = outline
     return result
 
 
@@ -200,10 +314,14 @@ def cutting_conditions(payload):
     conditions = {}
     for key, (low, high) in CONDITION_LIMITS.items():
         value = payload.get(key)
-        if not finite(value) or not low <= value <= high:
-            raise ValueError(f"{key}: wpisz wartość {low}–{high}.")
-        conditions[key] = float(value)
+        conditions[key] = number_in_range(value, key, low, high)
     return conditions
+
+
+def number_in_range(value, key, low, high):
+    if not finite(value) or not low <= value <= high:
+        raise ValueError(f"{key}: wpisz wartość {low}–{high}.")
+    return float(value)
 
 
 def manual_observations(payload, samples):
@@ -238,7 +356,7 @@ def manual_observations(payload, samples):
     return rows
 
 
-def check_cam_program(active, program, payload):
+def check_cam_program(active, program, payload, *, kind="isolation"):
     """Check declared CAM provenance and observable cutting parameters.
 
     A marker is an operator declaration; geometry cannot prove which tool
@@ -256,15 +374,64 @@ def check_cam_program(active, program, payload):
     if payload.get("service_depth") is True or "xy_feed" in payload:
         raise ValueError("Profil kalibracji wymaga głębokości i "
                          "posuwów z CAM; wyłącz nadpisywanie.")
+    if "depth" in active and not calibration_applies(active, active["depth"]):
+        raise ValueError("Zapisana kalibracja nie obejmuje bieżącego frezu lub głębokości.")
+    if "v_outline_start" in program:
+        if active.get("outline_feed") is None:
+            raise ValueError("Profil ma wyłączony obrys frezem V.")
+        split = program["v_outline_start"]
+        lines = program["lines"]
+        header = f"; BARK_BEETLE_PROFILE {active['id']} {active['fingerprint']}\n"
+        markers = {mark["index"]: mark for mark in program.get("pass_starts", [])}
+
+        def section(start, end):
+            commands = []
+            for index in range(start, end):
+                if index in markers:
+                    mark = markers[index]
+                    commands.append(f"; BARK_BEETLE_PASS {mark['kind']} {mark['number']} {int(mark['stop'])}")
+                commands.append(lines[index]["code"])
+            return parse_program(program["name"], header + "\n".join(commands))
+
+        strips = section(0, split)
+        edge = section(split, len(lines))
+        outline = v_outline_schedule(active)
+        final = outline[-1]
+        if sum(row["code"].startswith("G1Z") for row in edge["lines"]) != len(outline):
+            raise ValueError("Liczba zejść obrysu frezem V nie odpowiada profilowi.")
+        strip_profile = {key: value for key, value in active.items() if key != "outline_feed"}
+        edge_profile = {key: value for key, value in strip_profile.items() if key != "cut_passes"}
+        edge_profile.update({"depth": final["depth"], "depth_passes": len(outline),
+                        "conditions": {**active["conditions"], "feed": final["feed"], "power": final["power"]}}
+        )
+        if active.get("outline_passes"):
+            edge_profile["cut_passes"] = outline
+        check_cam_program(strip_profile, strips, {})
+        check_cam_program(edge_profile, edge, {}, kind="outline")
+        return
     depth = -program["bounds_mm"]["Z"][0]
     model = active["model"]
     conditions = active["conditions"]
-    if "depth" in active and abs(depth - active["depth"]) > 1e-6:
-        raise ValueError("Zagłębienie NC nie odpowiada stałej głębokości "
+    schedule = cut_schedule(active) if "depth" in active else []
+    levels = [row["depth"] for row in schedule]
+    explicit = "cut_passes" in active
+    check_paths = explicit or len(schedule) > 1
+    marks = program.get("pass_starts", [])
+    if [(mark["kind"], mark["number"], mark["stop"]) for mark in marks] != (
+        [(kind, index, row.get("stop_before", False)) for index, row in enumerate(schedule, 1)] if explicit else []
+    ):
+        raise ValueError("Kolejność i zatrzymania przejazdów NC muszą odpowiadać profilowi.")
+    pass_at = {mark["index"]: mark["number"] for mark in marks}
+    powers = {row["power"] for row in schedule} or {conditions["power"]}
+    cut_feeds = {conditions["feed"]}
+    if active.get("outline_feed") is not None:
+        cut_feeds.add(active["outline_feed"])
+    if levels and abs(depth - levels[-1]) > 1e-6:
+        raise ValueError("Zagłębienie NC nie odpowiada końcowej głębokości "
                          "profilu; wygeneruj CAM ponownie.")
     if not model["min_depth"] - 1e-6 <= depth <= (
         model["max_depth"] + 1e-6
-    ) or program["max_power"] != conditions["power"] or any(
+    ) or program["max_power"] != max(powers) or any(
         feed != conditions["plunge"]
         for feed in program.get("z_feeds", [])
     ):
@@ -273,33 +440,57 @@ def check_cam_program(active, program, payload):
         raise ValueError("Profil przewiduje niedodatnią szerokość rowka.")
     motion = None
     feed = None
-    z = None
-    for line in program["lines"]:
+    power = None
+    position = {"X": None, "Y": None, "Z": None}
+    level_paths = {}
+    current_level = None
+    pass_number = None
+    for index, line in enumerate(program["lines"]):
+        pass_number = pass_at.get(index, pass_number)
         words = WORD.findall(line["code"])
         for letter, value in words:
             if letter == "G" and float(value) in (0, 1):
                 motion = int(float(value))
             if letter == "F":
                 feed = float(value)
-            if letter == "S" and float(value) not in (
-                0, conditions["power"]
-            ):
-                raise ValueError("Wartość S w NC nie odpowiada profilowi.")
+            if letter == "S":
+                power = float(value)
+                if power != 0 and power not in powers:
+                    raise ValueError("Wartość S w NC nie odpowiada profilowi.")
         axes = {key: float(value) for key, value in words if key in "XYZ"}
-        if "depth" in active and any(
-            key == "Z" and float(value) < 0
-            and abs(float(value) + active["depth"]) > 1e-6
-            for key, value in words
+        if levels and axes.get("Z", 0) < 0 and not any(
+            abs(-axes["Z"] - level) <= 1e-6 for level in levels
         ):
-            raise ValueError("Wszystkie poziomy cięcia muszą odpowiadać "
-                             "głębokości profilu.")
-        target_z = axes.get("Z", z)
-        level_above_surface = z == target_z and (target_z or 0) > 0
+            raise ValueError("Poziomy cięcia NC muszą odpowiadać ustawieniom profilu.")
+        target = {**position, **axes}
+        target_z = target["Z"]
+        level = round(-target_z, 5) if target_z is not None else None
+        row = schedule[pass_number-1] if pass_number else None
+        if explicit and axes.get("Z", 0) < 0 and (not row or level != row["depth"] or power != row["power"]):
+            raise ValueError("Obroty przy zagłębieniu muszą odpowiadać przejazdowi.")
+        level_above_surface = position["Z"] == target_z and (target_z or 0) > 0
         if motion == 1 and ("X" in axes or "Y" in axes) and not level_above_surface:
-            if feed != conditions["feed"] or "Z" in axes:
+            valid_cut = row and level == row["depth"] and feed == row["feed"] and power == row["power"] if explicit else feed in cut_feeds
+            if not valid_cut or "Z" in axes:
                 raise ValueError("Profil wymaga zgodnego posuwu XY "
                                  "i pliku bez ramp XYZ.")
-        z = target_z
+            if check_paths:
+                if target_z is None or target_z >= 0:
+                    raise ValueError("Przejście w głąb musi mieć ustaloną głębokość Z.")
+                level = pass_number if explicit else round(-target_z, 5)
+                if level != current_level:
+                    if level in level_paths:
+                        raise ValueError("Poziomy cięcia muszą następować od najpłytszego.")
+                    current_level = level
+                    level_paths[level] = []
+                level_paths[level].append((position["X"], position["Y"],
+                                           target["X"], target["Y"]))
+        position = target
+    keys = list(range(1, len(schedule)+1)) if explicit else levels
+    if check_paths and (list(level_paths) != keys or any(
+        path != level_paths[keys[0]] for path in level_paths.values()
+    )):
+        raise ValueError("Program musi powtarzać te same tory XY na każdym poziomie Z.")
 
 
 class ProfileStore:
@@ -320,17 +511,17 @@ class ProfileStore:
                 if profile["fingerprint"] != fingerprint(profile):
                     raise ValueError("Niepoprawna suma kontrolna profilu.")
                 validate_corner_feed(profile.get("corner_feed"), profile["conditions"]["feed"])
-                if profile.get("draft") is True:
+                validate_outline_feed(profile.get("outline_feed"))
+                validate_depth_passes(profile.get("depth_passes", 1))
+                if "depth" in profile:
                     profile_settings({**profile, **profile["conditions"]})
+                if profile.get("draft") is True:
                     if profile["model"] is not None or profile["observations"]:
                         raise ValueError("Szkic nie może zawierać modelu.")
                     continue
                 fitted = fit_profile(profile["observations"])
-                if any(profile[key] != fitted[key]
-                       for key in ("conditions", "model")):
+                if profile["model"] != fitted["model"]:
                     raise ValueError("Niespójne dane kalibracji.")
-                if "depth" in profile:
-                    validate_depth(profile["depth"], profile["model"])
                 if profile.get("groove_verification") is not None:
                     validate_groove_confirmation(
                         profile, profile["groove_verification"])
@@ -355,6 +546,7 @@ class ProfileStore:
                   if key != "revisions"}
         return copy.deepcopy({**public, "error": self.error,
                               "selected": self.active,
+                              "calibration_applicable": calibration_applies(self.active, self.active.get("depth")),
                               "profiles": [DEFAULT] + self.data["profiles"]})
 
     def _commit(self, data):
@@ -444,20 +636,33 @@ class ProfileStore:
             raise ValueError("Profil został zmieniony; odśwież ustawienia.")
         source = payload.get("source")
         if source == "settings":
-            settings = profile_settings({"corner_feed": previous.get("corner_feed"), **payload})
-            corner_feed = settings.get("corner_feed")
-            if previous.get("corner_feed") == corner_feed and all(
-                previous.get(key) == value for key, value in settings.items()
-            ):
+            optional = (*OPTIONAL_FEEDS, *OUTLINE_SETTINGS, "depth_passes", "cleanup_feed", "cut_passes")
+            saved = profile_settings({**previous, **payload})
+            profile = {**previous, **saved}
+            for key in optional:
+                if key in payload and (payload[key] is None or key == "depth_passes" and payload[key] == 1):
+                    profile.pop(key, None)
+            if "cut_passes" in saved and "depth_passes" not in saved:
+                profile.pop("depth_passes", None)
+            if saved.get("outline_passes") == []:
+                for key in OUTLINE_SETTINGS + ("outline_feed",):
+                    profile.pop(key, None)
+            if profile == previous:
                 return copy.deepcopy(previous)
-            if all(previous.get(key) == settings[key] for key in ("depth", "conditions")):
-                profile = {**previous, **settings}
-                if corner_feed is None:
-                    profile.pop("corner_feed", None)
-            else:
-                profile = {**settings, "draft": True, "model": None, "observations": []}
-        elif source == "profile_test":
-            profile = self._from_profile_test(previous, payload)
+            if any(previous.get(key) != profile.get(key)
+                   for key in ("depth", "conditions", "depth_passes", "cut_passes", "corner_feed")):
+                profile.pop("groove_verification", None)
+        elif source in ("profile_test", "profile_measurement"):
+            profile = self._with_profile_measurement(previous, payload)
+        elif source == "clear_calibration":
+            if payload.get("confirmed") is not True:
+                raise ValueError("Potwierdź wyczyszczenie kalibracji.")
+            if previous["model"] is None:
+                return copy.deepcopy(previous)
+            if "depth" not in previous:
+                raise ValueError("Najpierw zapisz stałą głębokość w ustawieniach profilu.")
+            settings = profile_settings({**previous, **previous["conditions"]})
+            profile = {**settings, "draft": True, "model": None, "observations": []}
         else:
             profile = self._build({**payload, "revision_of": previous["id"]})
         profile["id"] = previous["id"]
@@ -470,10 +675,7 @@ class ProfileStore:
         self._commit(data)
         return profile
 
-    def _from_profile_test(self, previous, payload):
-        """Use the selected operator measurement from the matching completed trial."""
-        if payload.get("confirmed") is not True:
-            raise ValueError("Potwierdź własny pomiar kalibracyjny.")
+    def _completed_trial(self, previous, payload):
         identity = {key: previous[key] for key in ("id", "fingerprint")}
         trial = next((row for row in reversed(self.data["trials"])
                       if row.get("mode") == "profile_test"
@@ -481,9 +683,56 @@ class ProfileStore:
                       and row.get("profile") == identity), None)
         if not trial or trial["trial_id"] != payload.get("trial_id"):
             raise ValueError("Wybierz ostatni zakończony test dla tych ustawień.")
+        return trial
+
+    def _manual_measurement(self, previous, payload):
+        """Describe a measured sample using the saved profile's cutting setup."""
+        depth = previous.get("depth")
+        if not finite(depth) or not .01 <= depth <= .3:
+            raise ValueError("Zapisz stałą głębokość profilu przed kalibracją.")
+        conditions = previous["conditions"]
+        used = payload.get("used_diameter")
+        if used is None:
+            used = groove_width(previous) if calibration_applies(previous, depth) else (
+                conditions["tip"] + 2 * depth * math.tan(math.radians(conditions["angle"] / 2))
+            )
+        if not finite(used) or not .001 <= used < 2:
+            raise ValueError("Niepoprawna szerokość rowka użyta do wyznaczenia torów.")
+        passes = payload.get("passes")
+        overlap = payload.get("overlap_percent")
+        if type(passes) is not int or passes not in (1, 2) or (
+            type(overlap) is not int
+            or overlap not in (PROFILE_TEST_OVERLAPS if passes == 2 else (0,))
+        ):
+            raise ValueError("Podaj liczbę torów i zakładkę zmierzonego rowka.")
+        geometry = {"diameter_mm": used, "step_mm": used * (1 - overlap / 100) if passes == 2 else 0,
+                    "passes": passes, "overlap_percent": overlap,
+                    "depth_passes": previous.get("depth_passes", 1),
+                    "strip_widths": list(PROFILE_STRIP_WIDTHS),
+                    "strips": [{"width": width, "orientation": orientation}
+                               for orientation in ("horizontal", "vertical")
+                               for width in PROFILE_STRIP_WIDTHS]}
+        if "cut_passes" in previous:
+            geometry["cut_passes"] = copy.deepcopy(previous["cut_passes"])
+        for key in OPTIONAL_FEEDS:
+            if key in previous:
+                geometry[f"{key}_mm_min"] = previous[key]
+        return {**conditions, "depth": depth, "mode": "manual_calibration", "geometry": geometry}
+
+    def _with_profile_measurement(self, previous, payload):
+        """Fit from a completed test or an explicitly attested physical sample."""
+        if payload.get("confirmed") is not True:
+            raise ValueError("Potwierdź własny pomiar kalibracyjny.")
+        manual = payload.get("source") == "profile_measurement"
+        trial = (self._manual_measurement(previous, payload) if manual
+                 else self._completed_trial(previous, payload))
         geometry = trial["geometry"]
+        if geometry.get("depth_passes", 1) != previous.get("depth_passes", 1):
+            raise ValueError("Test używa innej liczby przejść w głąb.")
+        if geometry.get("cut_passes") != previous.get("cut_passes"):
+            raise ValueError("Test używa innej listy przejazdów.")
         method = payload.get("calibration_method")
-        legacy = "calibration_method" not in payload
+        legacy = not manual and "calibration_method" not in payload
         if not legacy and method not in ("strip", "groove"):
             raise ValueError("Wybierz metodę: z paska albo z rowka.")
         strip = payload.get("measured_width")
@@ -501,19 +750,19 @@ class ProfileStore:
                 raise ValueError("Wpisz pomiar z krokiem 0,01 mm.")
         width = payload.get("width")
         selection = {}
-        if "strips" in geometry:
+        if "strips" in geometry and (not manual or strip is not None):
             orientation = payload.get("strip_orientation")
             if not finite(width) or not any(
                 item["width"] == width and item["orientation"] == orientation
                 for item in geometry["strips"]
             ):
-                raise ValueError("Wybierz szerokość i kierunek paska z wykonanego testu.")
+                raise ValueError("Wybierz szerokość i kierunek zmierzonego paska.")
             selection = {"width": width, "strip_orientation": orientation}
         strip_data, groove_data = {}, {}
         inferred = measured_single = None
         if strip is not None:
             if not finite(width) or width not in geometry["strip_widths"]:
-                raise ValueError("Wybierz pasek z wykonanego testu.")
+                raise ValueError("Wybierz nominalną szerokość zmierzonego paska.")
             strip_data = {"width": width, "measured_width": strip}
             inferred = strip_diameter({**trial, **strip_data})
         if total is not None:
@@ -534,8 +783,11 @@ class ProfileStore:
                            **(strip_data if method == "strip" else groove_data)}
         profile = {"name": previous["name"], **fit_profile([observation]),
                    "observations": [observation], "depth": trial["depth"]}
-        if "corner_feed" in previous:
-            profile["corner_feed"] = previous["corner_feed"]
+        profile.update({key: previous[key] for key in (*OPTIONAL_FEEDS, *OUTLINE_SETTINGS,
+                       "cleanup_feed", "cut_passes", "outline_passes")
+                        if key in previous})
+        if "depth_passes" in previous:
+            profile["depth_passes"] = previous["depth_passes"]
         validate_depth(profile["depth"], profile["model"])
         if legacy or method == "groove":
             profile["groove_verification"] = {
@@ -584,6 +836,11 @@ class ProfileStore:
         model = active["model"]
         if "depth" in active and abs(config["depth"] - active["depth"]) > 1e-9:
             raise ValueError("Zagłębienie jest stałym parametrem profilu.")
+        if not calibration_applies(active, config["depth"]) and allow_draft:
+            return config
+        if active.get("observations") and any(active["conditions"][key] != active["observations"][0][key]
+                                             for key in ("tip", "angle")):
+            raise ValueError("Zapisana kalibracja dotyczy innej geometrii frezu.")
         if not model["min_depth"] - 1e-9 <= config["depth"] <= (
             model["max_depth"] + 1e-9
         ):

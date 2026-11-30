@@ -257,7 +257,7 @@ class SurfaceScan(ZProbe):
             ):
                 raise RuntimeError("Niespójna pozycja po kontakcie.")
             height = self.contact[2] - self.reference
-            if abs(height) > 1 or height >= GRID_APPROACH_MM - 0.2:
+            if abs(height) > 1 or height >= min(GRID_APPROACH_MM, self.clearance) - 0.2:
                 raise RuntimeError("Za duża różnica wysokości laminatu.")
             point = self.points[len(self.samples)]
             self.samples.append({**point, "z": height})

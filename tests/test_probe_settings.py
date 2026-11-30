@@ -27,8 +27,11 @@ class ProbeSettingsTests(unittest.TestCase):
 
     def test_settings_persist_and_stale_edit_does_not_overwrite(self):
         original = self.cnc.status()["probe_settings"]
-        saved = self.save(travel_clearance_mm=4.5, z_feed_mm_min=35)
-        self.assertEqual(saved["travel_clearance_mm"], 4.5)
+        saved = self.save(travel_clearance_mm=.5, z_feed_mm_min=35,
+                          tcp_auto_reconnect=False, tcp_auto_resume=True)
+        self.assertEqual(saved["travel_clearance_mm"], .5)
+        self.assertFalse(saved["tcp_auto_reconnect"])
+        self.assertFalse(saved["tcp_auto_resume"])
         self.assertEqual(saved["z_feed_mm_min"], 35)
         self.assertNotEqual(original["revision"], saved["revision"])
         self.assertEqual(ProbeSettings(self.path).status(), saved)
@@ -47,6 +50,7 @@ class ProbeSettingsTests(unittest.TestCase):
         self.assertEqual(values["xy_feed_mm_min"], 80)
         self.assertEqual(values["travel_clearance_mm"], 3)
         self.assertEqual(values["z_feed_mm_min"], 20)
+        self.assertFalse(values["tcp_auto_resume"])
         self.assertEqual(self.path.read_bytes(), old)
 
     def test_out_of_range_and_corrupt_settings_block_motion_until_corrected(self):
@@ -54,7 +58,7 @@ class ProbeSettingsTests(unittest.TestCase):
                                (float("nan"), 100), (2, 301), (2, 24), (2, True)):
             with self.subTest(distance=distance, feed=feed), self.assertRaises(ValueError):
                 self.save(distance, feed)
-        for limits in ({"travel_clearance_mm": .99}, {"travel_clearance_mm": 10.01},
+        for limits in ({"travel_clearance_mm": .49}, {"travel_clearance_mm": 10.01},
                        {"z_feed_mm_min": 9}, {"z_feed_mm_min": 61}):
             with self.subTest(limits=limits), self.assertRaises(ValueError):
                 self.save(**limits)

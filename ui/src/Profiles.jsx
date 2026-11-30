@@ -1,5 +1,5 @@
 import {useState} from 'preact/hooks';
-import {IconTrash} from '@tabler/icons-preact';
+import {IconPlus,IconTrash} from '@tabler/icons-preact';
 import {ParameterField} from './ParameterField.jsx';
 import {AppSelect} from './AppSelect.jsx';
 import './profiles.css';
@@ -24,25 +24,110 @@ function exportProfile(profile) {
 }
 
 const fields=[
-  ['depth','Zagłębienie w miedź · mm',[.01,.02,.03,.04,.05,.06,.08,.1,.12,.15,.2,.25,.3],.01,.3,.001,'Głębokość cięcia poniżej zmierzonej powierzchni PCB.'],
+  ['depth','Głębokość końcowa · mm',[.01,.02,.03,.04,.05,.06,.07,.08,.09,.1,.12,.15,.2,.25,.3],.01,.3,.001,'Odległość od zmierzonej powierzchni PCB do dna gotowego rowka.'],
   ['tip','Końcówka frezu · mm',[.05,.1,.15,.2,.3,.4,.5],.01,.5,.01,'Szerokość czubka frezu V z oznaczenia narzędzia.'],
   ['angle','Kąt frezu · °',[10,15,20,30,45,60,90],10,90,1,'Pełny kąt ostrza.'],
-  ['feed','Posuw XY · mm/min',[10,20,30,50,75,100,150,200,250,300],10,300,1,'Prędkość ruchu poziomego podczas cięcia.'],
   ['plunge','Wejście Z · mm/min',[1,5,10,15,20,30,40,50,75,100],1,100,1,'Prędkość opuszczania frezu. Sondowanie ma osobny posuw.'],
   ['power','Prędkość obrotowa wrzeciona · %',[100,200,300,400,500,600,700,800,900,1000],1,1000,1,'Prędkość zadana na skali panelu: 100% odpowiada S1000. Panel nie mierzy rzeczywistych obrotów.'],
 ];
+const feedChoices=Array.from({length:60},(_,i)=>(i+1)*5);
+const optionalFeedChoices=[1,...feedChoices];
+const commonFields=['tip','angle','plunge'];
+export const formatDepthLevels=levels=>levels.map(level=>Number(level).toLocaleString('pl-PL',{
+  minimumFractionDigits:2,maximumFractionDigits:5})).join(' → ');
+export const formatPassSettings=({depth,feed,power,stop_before})=>
+  `${formatDepthLevels([depth])} mm · ${feed} mm/min · ${power/10}%${stop_before?' · zatrzymanie przed startem':''}`;
+
+function initialPasses(profile) {
+  const count=profile.depth_passes??1, depth=profile.depth??profile.observations?.[0]?.depth??.05;
+  return profile.cut_passes??Array.from({length:count},(_,i)=>({
+    depth:Number((depth*(i+1)/count).toFixed(5)),feed:profile.conditions.feed,power:profile.conditions.power}));
+}
+
+function initialOutline(profile) {
+  return profile.outline_passes??(profile.outline_feed==null?[]:[{
+    depth:profile.outline_depth??initialPasses(profile).at(-1).depth,
+    feed:profile.outline_feed,power:profile.outline_power??profile.conditions.power}]);
+}
+
+function feedOptions(value) {
+  const values=[...feedChoices];
+  if(value!==''&&!values.includes(Number(value)))values.push(Number(value));
+  return values.sort((a,b)=>a-b).map(feed=>({value:String(feed),label:String(feed)}));
+}
+
+const numericPasses=rows=>rows.map(({depth,feed,power,stop_before})=>({
+  depth:Number(depth),feed:Number(feed),power:Number(power),...(stop_before?{stop_before:true}:{})}));
+const validPasses=rows=>rows.every((row,index)=>row.depth>=.001&&row.depth<=.3&&
+  row.feed>=1&&row.feed<=300&&row.power>=1&&row.power<=1000&&(!index||row.depth>=rows[index-1].depth))&&
+  (!rows.length||rows.at(-1).depth>=.01);
+
+function PassList({id, rows, fallback, optional=false, disabled, onChange}) {
+  const depth=rows.at(-1)?.depth;
+  function edit(index,key,value) {
+    onChange(rows.map((row,i)=>i===index?{...row,[key]:value}:row));
+  }
+  function add(){
+    const previous=rows.at(-1);
+    onChange([...rows,{...(previous||fallback),stop_before:false}]);
+  }
+  return <div class="profile-pass-list">
+    <strong>Całkowita głębokość: {rows.length?(Number(depth)>0?`${formatDepthLevels([depth])} mm`:'—'):'obrys wyłączony'}</strong>
+    {rows.length>0&&<small>Każdą głębokość liczymy od powierzchni PCB. Przejazdy jadą tym samym torem XY.</small>}
+    {rows.map((row,index)=><div class="profile-pass-row" key={index}>
+      <strong>Przejazd {index+1}</strong>
+      <ParameterField id={`${id}-${index}-depth`} label="Głębokość od powierzchni · mm" value={row.depth}
+        options={fields[0][2]} min={.001} max={.3} step="any" disabled={disabled} onChange={value=>edit(index,'depth',value)}/>
+      <AppSelect id={`${id}-${index}-feed`} label="Posuw XY · mm/min" value={String(row.feed)}
+        options={feedOptions(row.feed)} disabled={disabled} onChange={value=>edit(index,'feed',value)}/>
+      <ParameterField id={`${id}-${index}-power`} label="Zadane obroty wrzeciona · %" value={row.power}
+        options={fields.find(([key])=>key==='power')[2]} min={1} max={1000} step={1} scale={.1}
+        format={value=>`${value/10}%`} disabled={disabled} onChange={value=>edit(index,'power',value)}/>
+      {(optional||rows.length>1)&&<button type="button" class="profile-pass-remove" aria-label={`Usuń przejazd ${index+1}`}
+        disabled={disabled} onClick={()=>onChange(rows.filter((_,i)=>i!==index))}><IconTrash size={17} aria-hidden="true"/></button>}
+      <label class="profile-pass-wait"><input id={`${id}-${index}-stop`} type="checkbox"
+        checked={!!row.stop_before} disabled={disabled}
+        onChange={event=>edit(index,'stop_before',event.currentTarget.checked)}/>Zatrzymaj przed przejazdem</label>
+    </div>)}
+    <button type="button" class="profile-pass-add text-button" disabled={disabled||rows.length===4} onClick={add}>
+      <IconPlus size={18} aria-hidden="true"/> Dodaj przejazd
+    </button>
+  </div>;
+}
+
+export function ParkedPass({controller,job}) {
+  const pass=job?.parked_pass, cnc=controller.cnc.value;
+  if(!pass)return null;
+  return <div class="stage-actions" role="group" aria-label="Frezarka oczekuje na przejazd">
+    <span>Oczekuje w zerze X/Y · 2 mm nad materiałem</span>
+    <button type="button" class="primary" disabled={!controller.known.value||!cnc.fresh||
+      cnc.state!=='Idle'||cnc.probe_triggered!==false||!!controller.pending.value}
+      onClick={()=>controller.send({action:'job_pass_start',job_id:job.id,pass_kind:pass.kind,
+        pass_number:pass.number,confirmed:true})}>
+      Uruchom przejazd {pass.number}{pass.kind==='outline'?' obrysu':''}
+    </button>
+  </div>;
+}
 
 export function ProfileSettings({controller,profile,creating,locked,ask,onSaved,onCancel,onDirty}) {
   const base=creating?defaultProfile:profile;
   const readonly=!creating&&profile.id==='default';
   const [name,setName]=useState(creating?'':profile.name);
-  const [tool,setTool]=useState({...base.conditions,depth:base.depth??base.observations?.[0]?.depth??.05});
+  const [tool,setTool]=useState({...base.conditions});
+  const [passes,setPasses]=useState(()=>initialPasses(base));
+  const [outline,setOutline]=useState(()=>initialOutline(base));
   const [cornerFeed,setCornerFeed]=useState(base.corner_feed??'');
   const [dirty,setDirty]=useState(false),[error,setError]=useState(''),[saving,setSaving]=useState(false);
-  const cornerValid=cornerFeed===''||(Number(cornerFeed)>=1&&Number(cornerFeed)<=Number(tool.feed));
-  const valid=name.trim()&&cornerValid&&fields.every(([key,,,min,max])=>tool[key]!==''&&Number(tool[key])>=min&&Number(tool[key])<=max);
+  const cutRows=numericPasses(passes), edgeRows=numericPasses(outline);
+  const final=cutRows.at(-1);
+  const cornerValid=cornerFeed===''||(Number(cornerFeed)>=1&&Number(cornerFeed)<=final.feed);
+  const common=fields.filter(([key])=>commonFields.includes(key));
+  const schedulesValid=validPasses(cutRows)&&validPasses(edgeRows);
+  const valid=name.trim()&&cornerValid&&schedulesValid&&common.every(([key,,,min,max])=>tool[key]!==''&&Number(tool[key])>=min&&Number(tool[key])<=max);
   const disabled=locked||saving;
-  const toolChanged=fields.some(([key])=>Number(tool[key])!==Number(key==='depth'?base.depth:base.conditions[key]));
+  const unchangedCut=JSON.stringify(cutRows)===JSON.stringify(numericPasses(initialPasses(base)));
+  const unchangedOutline=JSON.stringify(edgeRows)===JSON.stringify(numericPasses(initialOutline(base)));
+  const toolChanged=!unchangedCut||common.some(([key])=>Number(tool[key])!==Number(base.conditions[key]));
   function change(){setDirty(true);onDirty(true);setError('');}
   async function save(event) {
     event.preventDefault();
@@ -52,8 +137,10 @@ export function ProfileSettings({controller,profile,creating,locked,ask,onSaved,
     try {
       const payload={action:creating?'profile_create':'profile_update',source:'settings',name:name.trim(),
         profile_id:profile.id,profile_fingerprint:profile.fingerprint,
+        ...(!unchangedCut||creating?{cut_passes:cutRows}:{}),
+        ...(!unchangedOutline||creating?{outline_passes:edgeRows}:{}),
         corner_feed:cornerFeed===''?null:Number(cornerFeed),
-        ...Object.fromEntries(fields.map(([key])=>[key,Number(tool[key])]))};
+        ...final,...Object.fromEntries(common.map(([key])=>[key,Number(tool[key])]))};
       if(!await controller.send(payload)){
         setError(controller.profileError.value||'Nie zapisano ustawień.');return;
       }
@@ -66,23 +153,33 @@ export function ProfileSettings({controller,profile,creating,locked,ask,onSaved,
       onSaved();
     }finally{setSaving(false);}
   }
+  const renderField=([key,label,options,min,max,step,help])=><ParameterField key={key}
+    id={`profile-${key}`} label={label} value={tool[key]??''} options={options} min={min} max={max} step={step} help={help}
+    disabled={readonly||disabled} onChange={value=>{setTool({...tool,[key]:value});change();}}/>;
   return <form class="profile-setup" onSubmit={save}>
     <label class="parameter-field profile-name-field">Nazwa profilu<input id="profile-name" autoComplete="off" value={name} maxLength="40" disabled={readonly||disabled}
       placeholder="Np. V30-015" onInput={e=>{setName(e.currentTarget.value);change();}}/></label>
-    <fieldset class="profile-fieldset"><legend>Parametry frezowania</legend><div class="profile-tool-grid">{fields.map(([key,label,options,min,max,step,help])=>
-      <ParameterField key={key} id={`profile-${key}`} label={label} value={tool[key]??''} options={options} min={min} max={max} step={step} help={help}
-        disabled={readonly||disabled} onChange={value=>{setTool({...tool,[key]:value});change();}} scale={key==='power'?.1:1}
-        format={key==='power'?value=>`${value/10}%`:undefined}/>)}
-      <div class="parameter-field">
-        <label for="profile-corner-feed">Posuw na zakrętach · mm/min</label>
-        <input id="profile-corner-feed" type="number" min="1" max={tool.feed} step="any" value={cornerFeed}
-          placeholder="Jak posuw XY" disabled={readonly||disabled} aria-describedby="profile-corner-help"
-          onInput={e=>{setCornerFeed(e.currentTarget.value);change();}}/>
-        <small id="profile-corner-help">{cornerValid?'Tylko test profilu. Zwolnienie 0,5 mm przed i za zakrętem.':'Wpisz wartość od 1 mm/min do posuwu XY.'}</small>
-      </div>
+    <fieldset class="profile-fieldset"><legend>Wspólne</legend><div class="profile-tool-grid">
+      {common.map(renderField)}
     </div></fieldset>
+    <fieldset class="profile-fieldset"><legend>Frezowanie ścieżek</legend>
+      <PassList id="profile-cut" rows={passes} disabled={readonly||disabled}
+        onChange={rows=>{setPasses(rows);change();}}/>
+      <div class="profile-tool-grid">
+        <ParameterField id="profile-corner-feed" label="Posuw na zakrętach · mm/min" value={cornerFeed}
+          options={optionalFeedChoices.filter(value=>value<=final.feed)} min={1} max={final.feed} step="any"
+          emptyLabel="Jak posuw XY" help="Tylko test profilu. Zwolnienie 0,5 mm przed i za zakrętem."
+          disabled={readonly||disabled} onChange={value=>{setCornerFeed(value);change();}}/>
+    </div></fieldset>
+    <fieldset class="profile-fieldset"><legend>Płytki obrys frezem V</legend>
+      <PassList id="profile-outline" rows={outline} fallback={final} optional disabled={readonly||disabled}
+        onChange={rows=>{setOutline(rows);change();}}/>
+      {!outline.length&&<small>Obrys projektu jest wyłączony. Parametry opcjonalnego obrysu wzoru znajdziesz w etapie Test.</small>}
+    </fieldset>
     {readonly&&<p class="service-hint">Profil domyślny ma stałe parametry. Aby zapisać kalibrację, wybierz „Nowy profil”.</p>}
-    {profile.model&&!creating&&toolChanged&&<p class="service-hint" role="status">Zmiana parametrów wymaga świeżego testu. Do czasu kalibracji profil nie będzie dostępny w projektach.</p>}
+    {profile.model&&!creating&&toolChanged&&<p class="service-hint" role="status">Zapisana kalibracja pozostanie w profilu. Po zmianie warunków sprawdź szerokość rowka.</p>}
+    {!cornerValid&&<p class="field-error" role="status">Posuw na zakrętach musi mieścić się od 1 mm/min do posuwu XY.</p>}
+    {!schedulesValid&&<p class="field-error" role="status">Głębokości nie mogą maleć. Głębokość całkowita: 0,01–0,30 mm.</p>}
     {error&&<p class="field-error" role="alert">{error}</p>}
     <div class="button-row profile-actions"><button class="primary" type="submit" disabled={disabled||(!readonly&&!valid)}>
       {readonly?'Przejdź do testu':saving?'Zapisywanie…':'Zapisz i przejdź do testu'}</button>

@@ -54,8 +54,8 @@ class ProfileTestTests(unittest.TestCase):
         self.cnc.port.receive += text.encode()
         self.cnc.last_probe.tick(self.cnc)
 
-    def complete(self):
-        self.action("profile_test_prepare", self.payload(new_session=True))
+    def complete(self, **options):
+        self.action("profile_test_prepare", self.payload(new_session=True, **options))
         scan = self.cnc.calibration.scan
         travel_z = 5 + scan.clearance
         self.receive(f"ok\n<Idle|MPos:12,23,{travel_z}|WCO:10,20,5>\n")
@@ -95,6 +95,55 @@ class ProfileTestTests(unittest.TestCase):
             side_effect=lambda command: ["[G54:10,20,5.2]", "[G92:0,0,0]", "[TLO:0]"] if command == "$#" else MODAL):
             self.cnc.calibration.tick_cycle(self.cnc)
 
+    def test_low_xy_feeds_are_saved_and_used_in_the_test_program(self):
+        for feed in (1, 5):
+            with self.subTest(feed=feed):
+                profile = self.store.create({
+                    **self.store.active["conditions"], "source": "settings",
+                    "name": f"V · {feed} mm/min", "depth": .05, "feed": feed,
+                })
+                self.store.select(profile["id"])
+                self.assertEqual(preview(self.store)["settings"]["feed"], feed)
+                config = configuration(self.store)
+                lines = program([0, 0], config)["lines"]
+                feeds = {dict(WORD.findall(row["code"]))["F"]
+                         for row in lines if row["code"].startswith("G1X")}
+                self.assertEqual(feeds, {str(feed)})
+
+    def test_optional_outline_removes_one_cut(self):
+        config = {**configuration(self.store), "depth_passes": 3, "outline_feed": 75}
+        enabled = program([0, 0], config)
+        disabled = program([0, 0], {**config, "outline_enabled": False})
+        self.assertIsNone(layout({**config, "outline_enabled": False})["outline"])
+        self.assertEqual(enabled["tool_geometry"]["strips"], disabled["tool_geometry"]["strips"])
+        self.assertFalse(disabled["tool_geometry"]["outline_enabled"])
+        for result, expected in ((enabled, 13), (disabled, 12)):
+            self.assertEqual(sum(row["code"].startswith("G1Z") for row in result["lines"]), expected)
+        with self.assertRaises(ValueError):
+            configuration(self.store, self.payload(outline_enabled=0))
+
+    def test_automatic_cycle_carries_outline_choice_through_probing(self):
+        self.complete_cycle_scan(outline_enabled=False)
+        self.advance_cycle()
+        calibration = self.cnc.calibration
+        self.assertEqual(calibration.cycle["phase"], "cutting")
+        self.assertFalse(calibration.pending["geometry"]["outline_enabled"])
+
+    def test_marked_coupon_waits_at_the_test_origin_not_project_zero(self):
+        conditions = self.store.active["conditions"]
+        profile = self.store.create({**conditions, "source": "settings", "name": "Stop wzoru",
+            "cut_passes": [{"depth": .05, "feed": 50, "power": 300, "stop_before": True}]})
+        self.store.select(profile["id"])
+        self.complete_cycle_scan(outline_enabled=False)
+        self.advance_cycle()
+        runner = self.cnc.calibration.runner
+        self.assertTrue(runner.active(), self.cnc.calibration.cycle)
+        lines = runner.program["lines"]
+        index = next(i for i,line in enumerate(lines) if "park_pass" in line)
+        self.assertEqual(lines[index]["park_pass"]["position"], [2, 3, 2])
+        self.assertTrue(lines[index-2]["code"].startswith("G1X2.0000Y3.0000"))
+        self.assertNotIn("M3S300", [line["code"] for line in lines[:index]])
+
     def test_one_confirmation_references_z_maps_and_starts_exactly_one_cut(self):
         result = self.complete_cycle_scan()
         calibration = self.cnc.calibration
@@ -125,7 +174,7 @@ class ProfileTestTests(unittest.TestCase):
         for revision, options in (
             (original, {"passes": 1, "overlap_percent": 0}),
             ({**original, "depth": .12, "tip": .15, "angle": 45,
-              "feed": 30, "corner_feed": 15, "plunge": 5, "power": 900},
+              "feed": 30, "corner_feed": 15, "outline_feed": 45, "plunge": 5, "power": 900},
              {"passes": 2, "overlap_percent": 75})
         ):
             if snapshots:
@@ -144,10 +193,15 @@ class ProfileTestTests(unittest.TestCase):
             self.assertAlmostEqual(plan["diameter"], planned_width)
             self.assertEqual(plan["diameter_source"], "nominal")
             self.assertEqual(plan["settings"]["corner_feed"], revision.get("corner_feed"))
+            self.assertEqual(plan["outline_feed_mm_min"], revision.get("outline_feed", revision["feed"]))
             if revision.get("corner_feed"):
                 with self.assertRaisesRegex(ValueError, "wyłącznie parametrów profilu"):
                     self.action("profile_test_start", self.payload(
                         fixed_probe=True, corner_feed=25, **options))
+                self.assertEqual(len(self.cnc.port.writes), count)
+                with self.assertRaisesRegex(ValueError, "wyłącznie parametrów profilu"):
+                    self.action("profile_test_start", self.payload(
+                        fixed_probe=True, outline_feed=55, **options))
                 self.assertEqual(len(self.cnc.port.writes), count)
             self.complete_cycle_scan(**options)
             scan = self.cnc.calibration.scan
@@ -170,6 +224,13 @@ class ProfileTestTests(unittest.TestCase):
             if revision.get("corner_feed"):
                 feeds.append(revision["corner_feed"])
                 self.assertEqual(geometry["corner_feed_mm_min"], revision["corner_feed"])
+            self.assertEqual(geometry["outline_feed_mm_min"], plan["outline_feed_mm_min"])
+            if "outline_feed" in revision:
+                last_travel = max(index for index, code in enumerate(codes) if code.startswith("G0Z"))
+                prior_travel = max(index for index, code in enumerate(codes[:last_travel])
+                                   if code.startswith("G0Z"))
+                self.assertTrue(any(code.startswith("F45G1") for code in codes[prior_travel:last_travel]))
+                self.assertFalse(any(code.startswith("F45G1") for code in codes[:prior_travel]))
             for feed in feeds:
                 self.assertTrue(any(f"F{feed}G1" in code for code in codes))
             snapshots.append((calibration.runner.job_id, sent["bounds_mm"]["Y"]))
@@ -234,7 +295,7 @@ class ProfileTestTests(unittest.TestCase):
         plane = 4 + max(point["z"] for point in self.cnc.calibration.scan.samples)
         xy_travels = [index for index, row in enumerate(program_lines)
                       if row["code"].startswith("G1X") and row["code"].endswith("F75")]
-        self.assertEqual(len(xy_travels), 4)
+        self.assertEqual(len(xy_travels), 5)
         for index in xy_travels:
             self.assertEqual(program_lines[index - 1]["code"], f"G0Z{plane:.4f}")
 
@@ -278,7 +339,7 @@ class ProfileTestTests(unittest.TestCase):
         calibration = self.cnc.calibration
         self.assertEqual(calibration.cycle["phase"], "cutting")
         raw = program(calibration.origin, config)
-        self.assertEqual(sum(row["code"].startswith("G1Z") for row in raw["lines"]), 8)
+        self.assertEqual(sum(row["code"].startswith("G1Z") for row in raw["lines"]), 9)
         self.assertEqual(calibration.runner.program["tool_geometry"], raw["tool_geometry"])
         self.assertFalse(calibration.repeat_status()["available"])
         calibration.runner.state = "completed"
@@ -353,7 +414,63 @@ class ProfileTestTests(unittest.TestCase):
                                        shape["width"])
             codes = [p["code"] for p in program([2,3],config)["lines"]]
             self.assertFalse(any("G2" in c and "G21" not in c for c in codes))
-            self.assertEqual(sum(c.startswith("G1Z") for c in codes), 4)
+            self.assertEqual(sum(c.startswith("G1Z") for c in codes), 5)
+
+    def test_coupon_repeats_strips_at_each_depth_then_cuts_outline_once(self):
+        config = {**configuration(self.store), "depth": .1, "passes": 2, "overlap_percent": 75,
+                  "outline_depth": .12, "outline_power": 180}
+        earlier = program([2, 3], config)
+        expected = [row["code"] for row in earlier["lines"] if row["code"].startswith("G1X")]
+        for passes, levels in (
+            (2, [.05, .1]), (3, [.03333, .06667, .1]), (4, [.025, .05, .075, .1]),
+        ):
+            with self.subTest(passes=passes):
+                test = program([2, 3], {**config, "depth_passes": passes})
+                positions = [row["code"] for row in test["lines"] if row["code"].startswith("G1X")]
+                plunges = [dict(WORD.findall(row["code"]))["Z"]
+                           for row in test["lines"] if row["code"].startswith("G1Z")]
+                self.assertEqual(positions, expected[:-4] * passes + expected[-4:])
+                self.assertEqual([float(value) for value in plunges],
+                                 [-level for level in levels for _ in range(8)] + [-.12])
+                self.assertEqual(sum(row["code"] == "M3S180" for row in test["lines"]), 1)
+                self.assertEqual(test["tool_geometry"]["depth_levels_mm"], levels)
+                self.assertEqual(test["tool_geometry"]["passes"], 2)
+
+    def test_coupon_uses_the_saved_schedule_and_stop_before_each_marked_pass(self):
+        cuts = [{"depth": .03, "feed": 35, "power": 400},
+                {"depth": .08, "feed": 85, "power": 700, "stop_before": True}]
+        edge = [{"depth": .04, "feed": 25, "power": 300},
+                {"depth": .09, "feed": 45, "power": 500}]
+        payload = {**self.store.active["conditions"], "source": "settings",
+                   "name": "Custom passes", "cut_passes": cuts, "outline_passes": edge}
+        with self.assertRaisesRegex(ValueError, "maleć"):
+            self.store.create({**payload, "cut_passes": cuts[::-1]})
+        profile = self.store.create(payload)
+        self.store.select(profile["id"])
+        config = configuration(self.store)
+        self.assertEqual(config["depth"], .08)
+        self.assertEqual(config["cut_passes"], cuts)
+        self.assertEqual(config["outline_passes"], edge)
+        estimates = preview(self.store)
+        with_outline = estimates["milling_motion"]["with_outline"]
+        without_outline = estimates["milling_motion"]["without_outline"]
+        self.assertEqual(without_outline["entries"], 8)
+        self.assertEqual(with_outline["entries"], 10)
+        self.assertGreater(with_outline["fixedSeconds"], without_outline["fixedSeconds"])
+        self.assertEqual(estimates["variants"]["75"]["milling_motion"]["without_outline"]["entries"], 16)
+        coupon = program([0, 0], config)
+        self.assertEqual(coupon["tool_geometry"]["cut_passes"], cuts)
+        self.assertEqual(with_outline["stops"], 1)
+        self.assertEqual([(mark["kind"], mark["number"]) for mark in coupon["pass_starts"] if mark["stop"]],
+                         [("isolation", 2)])
+        updated = self.store.update({
+            **profile["conditions"], "source": "settings", "profile_id": profile["id"],
+            "profile_fingerprint": profile["fingerprint"],
+            "cut_passes": cuts[-1:], "outline_passes": [],
+        })
+        self.assertNotIn("depth_passes", updated)
+        self.assertNotIn("outline_feed", updated)
+        self.assertEqual(updated["outline_passes"], [])
 
     def test_two_pass_sweeps_fit_the_fixed_field_and_stay_separate(self):
         config = configuration(self.store)
@@ -365,6 +482,11 @@ class ProfileTestTests(unittest.TestCase):
                     radius = plan["diameter"] / 2
                     self.assertEqual((plan["width"], plan["height"]), (5, 5))
                     self.assertEqual(plan["corner_zone_mm"], .5)
+                    ox, oy = zip(*plan["outline"])
+                    self.assertAlmostEqual(min(ox)-radius, 0, delta=.0001)
+                    self.assertAlmostEqual(min(oy)-radius, 0, delta=.0001)
+                    self.assertAlmostEqual(max(ox)+radius, 5, delta=.0001)
+                    self.assertAlmostEqual(max(oy)+radius, 5, delta=.0001)
                     sweeps = []
                     for shape in plan["shapes"]:
                         xs, ys = zip(*shape["paths"][-1])
@@ -375,6 +497,10 @@ class ProfileTestTests(unittest.TestCase):
                         self.assertGreaterEqual(sweep[1], margin - 1e-9)
                         self.assertLessEqual(sweep[2], plan["width"] - margin + 1e-9)
                         self.assertLessEqual(sweep[3], plan["height"] - margin + 1e-9)
+                        self.assertGreaterEqual(sweep[0] - min(ox) - radius, .02 - 1e-9)
+                        self.assertGreaterEqual(sweep[1] - min(oy) - radius, .02 - 1e-9)
+                        self.assertGreaterEqual(max(ox) - radius - sweep[2], .02 - 1e-9)
+                        self.assertGreaterEqual(max(oy) - radius - sweep[3], .02 - 1e-9)
                     for index, first in enumerate(sweeps):
                         for other in sweeps[index+1:]:
                             separate = max(other[0]-first[2], first[0]-other[2],
@@ -471,7 +597,7 @@ class ProfileTestTests(unittest.TestCase):
                 self.assertAlmostEqual(values["Z"]-local,-.05,places=3)
                 approaches.append(previous["Z"])
             previous = values
-        self.assertEqual(len(approaches),4)
+        self.assertEqual(len(approaches),5)
         self.assertGreater(max(approaches)-min(approaches),.001)
 
     def test_finish_reuses_exact_program_and_records_no_new_sample(self):
