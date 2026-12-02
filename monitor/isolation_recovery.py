@@ -54,6 +54,12 @@ def checkpoint_execution(execution, tracks, first=0):
         if track["park"] is None and not any(line["code"].startswith("M3S") for line in lines[begin:track["to"]]):
             codes += [track["spindle"], "G4P2"]
         prefix = [{"code": code, "source_line": track["first"]} for code in codes]
+        if "pass_motion" not in lines[begin]:
+            motion = next((line["pass_motion"] for line in reversed(lines[:begin])
+                           if "pass_motion" in line), None)
+            if motion:
+                prefix.insert(0, {"code": "G4P0.001", "source_line": track["first"],
+                                  "pass_motion": motion})
         parse_program(execution["name"], "\n".join(
             [*codes, *(line["code"] for line in lines[begin:])]))
     stream = prefix

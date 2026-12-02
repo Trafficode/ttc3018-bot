@@ -26,6 +26,20 @@ covered by both zones use the slower feed throughout. An empty setting uses
 the XY feed throughout. Editing this setting keeps the previous calibration
 model and measurements. Production toolpaths continue to use the XY feed.
 
+Each V-bit isolation or shallow-outline pass has a Motion settings section.
+Choose a shared acceleration and braking rate for X, Y and Z from 1 to 10
+mm/s² in steps of 1, and a GRBL junction deviation from 0.001 to 0.010 mm in
+steps of 0.001. Either field can inherit the controller value from before the
+job. These options apply to profile test cuts and validated CAM using the
+matching saved profile revision.
+
+The job drains the motion queue and checks Idle before writing settings. If a
+pass includes an operator stop, the change follows the operator's pass start.
+The panel verifies the settings by readback and restores the original values
+before marking the job complete. After an interrupted write or lost link, it
+restores the saved original values on the next verified Idle connection.
+Saving a profile only updates the stored profile.
+
 Calibration is tied to the most recent completed test for the exact profile
 revision. The operator selects the strip by width and orientation, then enters
 the copper strip or full groove measurement at 0.01 mm resolution. A strip
@@ -38,4 +52,4 @@ measurement is stored and used for the model. A strip result is not labeled
 as groove verification. Existing profiles made using both measurements
 retain their old readings and model.
 
-This workflow does not change pass options for production projects.
+The lane count and overlap selected in Test apply to the coupon.

@@ -33,10 +33,19 @@ const fields=[
 const feedChoices=Array.from({length:60},(_,i)=>(i+1)*5);
 const optionalFeedChoices=[1,...feedChoices];
 const commonFields=['tip','angle','plunge'];
+const inheritedMotion={value:'',label:'Z ustawień sterownika'};
+const accelerationChoices=[inheritedMotion,...Array.from({length:10},(_,i)=>({value:i+1,label:String(i+1)}))];
+const junctionFormat=value=>Number(value).toFixed(3).replace('.',',');
+const junctionChoices=[inheritedMotion,...Array.from({length:10},(_,i)=>({
+  value:(i+1)/1000,label:junctionFormat((i+1)/1000)}))];
 export const formatDepthLevels=levels=>levels.map(level=>Number(level).toLocaleString('pl-PL',{
   minimumFractionDigits:2,maximumFractionDigits:5})).join(' → ');
-export const formatPassSettings=({depth,feed,power,stop_before})=>
-  `${formatDepthLevels([depth])} mm · ${feed} mm/min · ${power/10}%${stop_before?' · zatrzymanie przed startem':''}`;
+export const formatPassSettings=({depth,feed,power,stop_before,acceleration,junction_deviation})=>[
+  `${formatDepthLevels([depth])} mm`,`${feed} mm/min`,`${power/10}%`,
+  acceleration&&`rozpędzanie i hamowanie ${acceleration} mm/s²`,
+  junction_deviation&&`narożniki ${junctionFormat(junction_deviation)} mm`,
+  stop_before&&'zatrzymanie przed startem',
+].filter(Boolean).join(' · ');
 
 function initialPasses(profile) {
   const count=profile.depth_passes??1, depth=profile.depth??profile.observations?.[0]?.depth??.05;
@@ -56,8 +65,9 @@ function feedOptions(value) {
   return values.sort((a,b)=>a-b).map(feed=>({value:String(feed),label:String(feed)}));
 }
 
-const numericPasses=rows=>rows.map(({depth,feed,power,stop_before})=>({
-  depth:Number(depth),feed:Number(feed),power:Number(power),...(stop_before?{stop_before:true}:{})}));
+const numericPasses=rows=>rows.map(({depth,feed,power,stop_before,acceleration,junction_deviation})=>({
+  depth:Number(depth),feed:Number(feed),power:Number(power),...(stop_before?{stop_before:true}:{}),
+  ...(acceleration?{acceleration}:{}),...(junction_deviation?{junction_deviation}:{})}));
 const validPasses=rows=>rows.every((row,index)=>row.depth>=.001&&row.depth<=.3&&
   row.feed>=1&&row.feed<=300&&row.power>=1&&row.power<=1000&&(!index||row.depth>=rows[index-1].depth))&&
   (!rows.length||rows.at(-1).depth>=.01);
@@ -85,6 +95,14 @@ function PassList({id, rows, fallback, optional=false, disabled, onChange}) {
         format={value=>`${value/10}%`} disabled={disabled} onChange={value=>edit(index,'power',value)}/>
       {(optional||rows.length>1)&&<button type="button" class="profile-pass-remove" aria-label={`Usuń przejazd ${index+1}`}
         disabled={disabled} onClick={()=>onChange(rows.filter((_,i)=>i!==index))}><IconTrash size={17} aria-hidden="true"/></button>}
+      <fieldset class="profile-pass-motion"><legend>Dynamika ruchu</legend>
+        <AppSelect id={`${id}-${index}-acceleration`} label="Przyspieszanie i hamowanie X/Y/Z · mm/s²"
+          value={row.acceleration??''} options={accelerationChoices} disabled={disabled}
+          onChange={value=>edit(index,'acceleration',value)}/>
+        <AppSelect id={`${id}-${index}-junction`} label="Przejazd przez narożniki · mm"
+          value={row.junction_deviation??''} options={junctionChoices} disabled={disabled}
+          onChange={value=>edit(index,'junction_deviation',value)}/>
+      </fieldset>
       <label class="profile-pass-wait"><input id={`${id}-${index}-stop`} type="checkbox"
         checked={!!row.stop_before} disabled={disabled}
         onChange={event=>edit(index,'stop_before',event.currentTarget.checked)}/>Zatrzymaj przed przejazdem</label>

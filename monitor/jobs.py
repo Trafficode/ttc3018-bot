@@ -217,6 +217,10 @@ class JobRunner:
         self.checkpoint_idle = False
         self.wait_park = None
         self.parked = None
+        self.wait_motion = None
+        self.motion_idle = False
+        self.motion_used = False
+        self.drain_idle = False
 
     def active(self):
         """Include held/draining jobs, so manual commands cannot interleave."""
@@ -259,6 +263,10 @@ class JobRunner:
             self.checkpoint_idle = False
             self.wait_park = None
             self.parked = None
+            self.wait_motion = None
+            self.motion_idle = False
+            self.motion_used = False
+            self.drain_idle = False
             self.lease = secrets.token_urlsafe(24)
             self.heartbeat_at = time.monotonic()
             return {"lease": self.lease}
@@ -363,6 +371,8 @@ class JobRunner:
             self.error = reason + (
                 " Sprawdź wrzeciono; połącz i ustaw zero ponownie."
             )
+            if self.motion_used and controller.pass_motion.path.is_file():
+                self.error += " Nastawy ruchu zostaną przywrócone po połączeniu w Idle."
             logging.warning(
                 "CNC job interrupted: id=%s transport=%s cause=%s detail=%s "
                 "last_state=%s work_position=%s machine_position=%s status_age_s=%s "
@@ -443,6 +453,8 @@ class JobRunner:
                                     raise RuntimeError("Nie potwierdzono pozycji oczekiwania.")
                                 self.parked, self.wait_park = parked, None
                                 self.state = "paused"
+                            if self.wait_motion is not None:
+                                self.motion_idle = machine == "Idle"
                             if self.state == "pausing" and machine in (
                                 "Hold:0", "Idle"
                             ):
@@ -460,9 +472,8 @@ class JobRunner:
                                 self.waiting_resume = False
                                 self.state = "running"
                                 self.error = None
-                            if self.state == "draining" and machine == "Idle":
-                                self.state = "completed"
-                                self.lease = None
+                            if self.state == "draining":
+                                self.drain_idle = machine == "Idle"
                         elif line == "ok":
                             if self.pending is None:
                                 raise RuntimeError(
@@ -475,10 +486,26 @@ class JobRunner:
                             if "park_pass" in command:
                                 self.wait_park = command["park_pass"]
                                 self.query_at = 0
+                            if "pass_motion" in command:
+                                self.wait_motion = command["pass_motion"]
+                                self.motion_idle = False
+                                self.query_at = 0
                             self.acknowledged += 1
                             self.pending = None
                         elif line.startswith(("error:", "ALARM:", "Grbl")):
                             raise RuntimeError(line)
+                if self.state == "draining" and self.drain_idle and not self.receive:
+                    if self.motion_used:
+                        controller.pass_motion.restore(controller)
+                    self.state = "completed"
+                    self.lease = None
+                    return
+                if (self.state == "running" and self.wait_motion is not None
+                    and self.motion_idle and not self.receive):
+                    self.motion_used = True
+                    controller.pass_motion.apply(controller, self.wait_motion)
+                    self.wait_motion = None
+                    return
                 if now - self.query_at >= 0.5:
                     controller.port.write(b"?")
                     self.query_at = now
@@ -488,17 +515,19 @@ class JobRunner:
                     self.abort(controller, "Brak aktualnego statusu CNC przez 3 s.",
                                failure="status_timeout")
                     return
-                if (self.pending is not None or self.wait_checkpoint is not None or self.wait_park is not None) and self.state == "running":
+                waiting = any(value is not None for value in (
+                    self.pending, self.wait_checkpoint, self.wait_park, self.wait_motion))
+                if waiting and self.state == "running":
                     if now - self.pending_at > 120:
                         raise RuntimeError(
                             "Brak potwierdzenia linii; bez ponawiania."
                         )
-                if (not checkpoint_confirmed and self.state == "running" and self.pending is None
-                    and self.wait_checkpoint is None and self.wait_park is None):
+                if not checkpoint_confirmed and self.state == "running" and not waiting:
                     commands = (self.execution or self.program)["lines"]
                     if self.acknowledged == len(commands):
                         # ok means accepted; only a subsequent Idle means done.
                         self.state = "draining"
+                        self.drain_idle = False
                     else:
                         self.pending = self.acknowledged
                         code = commands[self.pending]["code"] + "\n"

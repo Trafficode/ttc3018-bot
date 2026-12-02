@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from monitor.compensation import compensate_program, live_offset
-from monitor.pass_parking import park_passes
+from monitor.pass_parking import prepare_passes
 from monitor.jobs import JobRunner, WORD, parse_program
 from monitor.probes import ZProbe
 from monitor.profiles import CONDITION_LIMITS, ProfileStore
@@ -533,7 +533,8 @@ class Calibration:
             approach_mm=0.5 if profile_test else None,
             travel=self.scan.probe_limits,
         )
-        program = park_passes(source, program, self.scan, self.scan.probe_limits, self.origin)
+        program = prepare_passes(source, program, self.scan, self.scan.probe_limits, self.origin,
+                                 config if profile_test else None)
         self.runner.load(program)
         result = self.runner.start(self.runner.job_id)
         self.pending = {"number": self.index + 1, "origin": self.origin[:],

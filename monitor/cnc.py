@@ -16,7 +16,8 @@ from monitor.probe_settings import ProbeSettings
 from monitor.surfaces import SurfaceScan
 from monitor.compensation import compensate_program, live_offset
 from monitor.feed import with_xy_feed
-from monitor.pass_parking import park_passes
+from monitor.pass_parking import prepare_passes
+from monitor.pass_motion import PassMotion
 from monitor.calibration import Calibration, with_cut_depth
 from monitor.profile_test import preview as profile_preview
 from monitor.project_cycle import ProjectCycle
@@ -105,6 +106,7 @@ class Controller:
         self.last_probe = self.probe
         self.probe_tested = False
         self.calibration = Calibration(profile_path)
+        self.pass_motion = PassMotion(self.calibration.profile_path.with_name("pass-motion-restore.json"))
         self.profile_preview_cache = None
         self.probe_settings = ProbeSettings(
             self.calibration.profile_path.with_name("probe-settings.json"))
@@ -255,6 +257,7 @@ class Controller:
                         settings[key] = float(value)
                 if settings.get("$30") != 1000 or settings.get("$32") != 0:
                     raise RuntimeError("Unexpected spindle scale or laser mode")
+                self.pass_motion.restore(self)
                 self._line("$G")
                 self._status()
                 self.error = None
@@ -854,7 +857,9 @@ class Controller:
                     not flow or flow["kind"] != "isolation"
                 ):
                     raise ValueError("Plan z zatrzymaniami uruchom z etapu Ścieżki w projekcie.")
-                execution = park_passes(self.jobs.program, execution, surface, travel, (0, 0))
+                profile = self.calibration.profiles.active
+                execution = prepare_passes(self.jobs.program, execution, surface, travel, (0, 0),
+                                           profile if self.jobs.program.get("cam_profile") else None)
                 if flow and flow["kind"] == "drilling":
                     # New profiles declare the entire tip overrun. Their user
                     # supplies the allowance; old recipes keep the prior gate.
@@ -869,7 +874,6 @@ class Controller:
                         raise ValueError("Wiercenie wymaga profilu roboczego "
                                          "bez korekty frezu V.")
                 self.isolation_recovery = None
-                profile = self.calibration.profiles.active
                 cycle = self.project_cycle.record
                 if (project_cycle and cycle and cycle["stage"] == "isolation" and flow and surface
                     and self.project_datum and self.transport == "wifi"):

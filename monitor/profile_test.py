@@ -182,7 +182,9 @@ def program(origin, config, *, plan=None):
         sections.append(("outline", plan["outline_passes"], [plan["outline"]], None))
     spindle = None
     for kind, rows, paths, corner_feed in sections:
-        explicit = "cut_passes" in config if kind == "isolation" else bool(config.get("outline_passes"))
+        explicit = "cut_passes" in config if kind == "isolation" else (
+            config.get("outline_passes") or any(
+                "acceleration" in row or "junction_deviation" in row for row in schedule))
         for number, row in enumerate(rows, 1):
             stop = row.get("stop_before", False)
             if explicit:

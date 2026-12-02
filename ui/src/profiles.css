@@ -35,6 +35,9 @@
 .profile-pass-row>.app-select{margin:0;min-width:0}
 .profile-pass-row .profile-pass-remove{width:36px;min-height:33px;padding:0;color:var(--red)}
 .profile-pass-row .profile-pass-wait{grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:12px}
+.profile-pass-motion{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:8px 12px;min-width:0;margin:0;padding:4px 8px 8px;border:1px solid var(--border);border-radius:8px}
+.profile-pass-motion legend{font-size:12px;padding:0 4px}
+.profile-pass-motion .app-select{min-width:0;margin:0}
 .profile-pass-list .profile-pass-add{justify-self:start;display:inline-flex;align-items:center;gap:6px}
 @media(max-width:720px){
   .profile-pass-row{grid-template-columns:repeat(3,minmax(0,1fr)) 36px}

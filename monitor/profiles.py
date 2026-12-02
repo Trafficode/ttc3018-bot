@@ -256,11 +256,21 @@ def validate_schedule(rows, *, optional=False):
         stop = row.get("stop_before", False)
         if type(stop) is not bool:
             raise ValueError("Niepoprawne ustawienie zatrzymania przed przejazdem.")
+        acceleration = row.get("acceleration")
+        if acceleration is not None and (type(acceleration) is not int or not 1 <= acceleration <= 10):
+            raise ValueError("Przyspieszanie i hamowanie: wybierz 1–10 mm/s².")
+        junction = row.get("junction_deviation")
+        if junction is not None and (
+            not finite(junction) or junction not in (step / 1000 for step in range(1, 11))
+        ):
+            raise ValueError("Przejazd przez narożniki: wybierz 0,001–0,010 mm co 0,001 mm.")
         result.append({
             "depth": round(number_in_range(row.get("depth"), "Głębokość przejazdu", .001, .3), 5),
             "feed": number_in_range(row.get("feed"), "Posuw XY", 1, 300),
             "power": number_in_range(row.get("power"), "Obroty wrzeciona", 1, 1000),
             **({"stop_before": True} if stop else {}),
+            **({"acceleration": acceleration} if acceleration is not None else {}),
+            **({"junction_deviation": junction} if junction is not None else {}),
         })
     if result and (result[-1]["depth"] < .01 or any(
         a["depth"] > b["depth"] for a, b in zip(result, result[1:])
