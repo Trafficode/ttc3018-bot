@@ -58,7 +58,8 @@ def _read_bundle(data, project, required):
             raise ValueError("Paczka PCB przekracza limit danych.")
         manifest = json.loads(archive.read("machining-project.json"))
         if not isinstance(manifest, dict) or (
-            manifest.get("schemaVersion") != 1 or
+            type(manifest.get("schemaVersion")) is not int or
+            manifest["schemaVersion"] not in (1, 2) or
             manifest.get("sourceHash") != project["boardHash"] or
             manifest.get("side") != project["side"] or
             manifest.get("datum") != DATUM
@@ -118,8 +119,48 @@ def _read_bundle(data, project, required):
         bounds = [finite(value) for value in bounds]
         if bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
             raise ValueError("Niepoprawny obrys projektu PCB.")
+        mounting = []
+        if manifest["schemaVersion"] == 2:
+            record = stages["outline"].get("mounting")
+            if not isinstance(record, dict) or record.get("file") != (
+                "mounting-holes.json"
+            ) or record["file"] not in names:
+                raise ValueError("Brak otworów montażowych z paczki PCB.")
+            content = archive.read(record["file"])
+            if hashlib.sha256(content).hexdigest() != record.get("sha256"):
+                raise ValueError("Zmieniono plik otworów montażowych.")
+            mounting = mounting_inventory(content, project["boardHash"], identities)
         return {"manifest": manifest, "holes": checked,
-                "unsupported": unsupported, "boundsMm": bounds}
+                "unsupported": unsupported, "boundsMm": bounds,
+                "mounting": mounting}
+
+
+def mounting_inventory(content, source_hash, identities):
+    """Read native mechanical openings independently of the drill stage."""
+    data = json.loads(content)
+    if not isinstance(data, dict) or data.get("sourceHash") != source_hash or (
+        data.get("coordinateSpace") != "gerber-mm"
+    ):
+        raise ValueError("Otwory montażowe nie odpowiadają wersji PCB.")
+    holes = data.get("holes")
+    if not isinstance(holes, list) or not 1 <= len(holes) <= 100:
+        raise ValueError("Niepoprawny wykaz otworów montażowych.")
+    result = []
+    for hole in holes:
+        if not isinstance(hole, dict):
+            raise ValueError("Niepoprawny otwór montażowy.")
+        identity = hole.get("id")
+        if not isinstance(identity, str) or not 1 <= len(identity) <= 100 or (
+            identity in identities
+        ):
+            raise ValueError("Niepoprawny identyfikator otworu montażowego.")
+        identities.add(identity)
+        size = hole.get("size")
+        if not isinstance(size, list) or len(size) != 2:
+            raise ValueError("Brak wymiarów otworu montażowego.")
+        result.append({"x": finite(hole.get("x")), "y": finite(hole.get("y")),
+                       "size": [finite(value, .1, 30) for value in size]})
+    return result
 
 
 def bundle_summary(data, project):
@@ -132,7 +173,8 @@ def bundle_summary(data, project):
             "drilling": {"available": False, "reason":
                 "Wyślij ponownie projekt z Tractora, aby rozpoznać THT."}}}
     holes = bundle["holes"]
-    return {"version": 1, "boundsMm": bundle["boundsMm"],
+    return {"version": bundle["manifest"]["schemaVersion"],
+            "boundsMm": bundle["boundsMm"],
             "stages": {"isolation": {"available": True},
                 "outline": {"available": True},
                 "drilling": {"available": bool(holes) and not bundle[
@@ -141,7 +183,7 @@ def bundle_summary(data, project):
                     "reason": "Nietypowe otwory wymagają osobnej obróbki." if (
                         bundle["unsupported"]) else "" if holes else (
                             "Projekt nie zawiera otworów THT.")}},
-            "holes": holes}
+            "holes": holes, "mounting": bundle["mounting"]}
 
 # ---------------------------------------------------------------------------
 # end of file

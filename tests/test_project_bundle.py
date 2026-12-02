@@ -6,6 +6,7 @@
 """Tests never connect to a machine or use station files."""
 
 import io
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -13,11 +14,12 @@ import unittest
 import zipfile
 
 from monitor.library import PackageLibrary
-from monitor.pcb_flow import mechanical_programs, validate_flow
+from monitor.pcb_flow import mechanical_programs, mounting_paths, validate_flow
 from monitor.project_bundle import read_bundle, bundle_summary
 from project_fixture import project_archive, zip_files
 from test_cam import package
 from test_simple_drilling import simple_values
+from test_simple_outline import values as outline_values
 
 
 class ProjectBundleTests(unittest.TestCase):
@@ -66,6 +68,47 @@ class ProjectBundleTests(unittest.TestCase):
         files["fixture-B_Cu.gbl"] += b"tampered"
         with self.assertRaisesRegex(ValueError, "Zmieniony"):
             read_bundle(zip_files(files), self.project, True)
+
+    def test_revision_bound_mounting_pocket_runs_before_outline(self):
+        with zipfile.ZipFile(io.BytesIO(self.source)) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        manifest = json.loads(files["machining-project.json"])
+        holes = {"sourceHash": manifest["sourceHash"],
+                 "coordinateSpace": "gerber-mm",
+                 "holes": [{"id": "H1", "x": 4, "y": 5, "size": [2.85, 2.85]}]}
+        content = json.dumps(holes).encode()
+        name = "mounting-holes.json"
+        files[name] = content
+        manifest["schemaVersion"] = 2
+        manifest["stages"]["outline"]["mounting"] = {
+            "file": name, "sha256": hashlib.sha256(content).hexdigest()}
+        files["machining-project.json"] = json.dumps(manifest).encode()
+        values = validate_flow({"operations": ["outline"],
+            "operationSettings": {"outline": outline_values("skin")},
+            "thicknessMm": 1, "confirmedSetup": True})
+        with tempfile.TemporaryDirectory() as directory:
+            operations, programs = mechanical_programs(
+                zip_files(files), {"matrix": [-1, 0, 0, 1, 20, 0]},
+                {"bounds": [0, 0, 20, 20]}, values, 2, Path(directory))
+        record, = operations
+        self.assertEqual(record["mountingHoles"], 1)
+        self.assertEqual(record["pockets"][0][0], (16, 5))
+        nc = programs["outline.nc"]
+        self.assertLess(nc.index("G0 X16.00000 Y5.00000"),
+                        nc.index("G0 X-0.50000 Y-0.50000"))
+        self.assertIn("Z-1.10000", nc)
+        files[name] += b" "
+        with self.assertRaisesRegex(ValueError, "Zmieniono"):
+            read_bundle(zip_files(files), self.project, True)
+
+    def test_mounting_rejects_slots_oversize_tool_or_copper_contact(self):
+        bounds = [0, 0, 20, 20]
+        for size in ([2.85, 3], [.8, .8]):
+            with self.assertRaises(ValueError):
+                mounting_paths([((4, 5), size)], bounds, [], 1)
+        copper = [[[(4, 5), (5, 5), (5, 6), (4, 6), (4, 5)]]]
+        with self.assertRaisesRegex(ValueError, "miedź"):
+            mounting_paths([((4, 5), [2.85, 2.85])], bounds, copper, 1)
 
     def test_non_tht_duplicate_and_nonfinite_holes_are_rejected(self):
         base = {"id": "pad", "role": "tht", "x": 2, "y": 3,

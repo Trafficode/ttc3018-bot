@@ -59,6 +59,8 @@ def main():
             report["sequence"] = sequence
             preview["paths"].extend(operation["path"] for operation in sequence
                                     if operation["kind"] == "outline")
+            preview["paths"].extend(path for operation in sequence
+                                    for path in operation.get("pockets", ()))
             preview["holes"] = [{"point": point,
                                  "diameterMm": operation["diameterMm"]}
                                 for operation in sequence

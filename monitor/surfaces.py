@@ -15,6 +15,13 @@ MAX_PROBE_TRAVEL = 1.4
 GRID_APPROACH_MM = 1
 
 
+def mechanical_probe_area(board, diameter):
+    """Keep probes on intact stock and encompass even a large outline tool."""
+    margin = max(1, diameter / 2 + .25)
+    return {"X": [board[0] - margin, board[2] + margin],
+            "Y": [board[1] - margin, board[3] + margin]}
+
+
 def plan_grid(bounds, payload):
     """Build coordinates on the RPi; never trust a client point list."""
     counts = []
@@ -88,6 +95,7 @@ class SurfaceScan(ZProbe):
         self.reference = None
         self.reference_xy = None
         self.perimeter = False
+        self.mechanical = False
         self.sampling = False
         self.clearance = 2
 
@@ -107,6 +115,7 @@ class SurfaceScan(ZProbe):
         result.update({
             "kind": "surface", "id": self.map_id, "job_id": self.job_id,
             "perimeterOnly": self.perimeter,
+            "mechanical": self.mechanical,
             "valid": self.valid, "reason": self.reason, "area": self.area,
             "points": self.points, "samples": self.samples,
             "reference_xy": self.reference_xy,
@@ -123,13 +132,19 @@ class SurfaceScan(ZProbe):
         bounds = standalone_bounds if standalone_bounds is not None else program["bounds_mm"]
         area, points = plan_grid(bounds, payload)
         outline = standalone_outline if standalone_bounds is not None else program.get("pcb_flow", {}).get("kind") == "outline"
-        if outline != (payload.get("perimeterOnly") is True):
+        perimeter = payload.get("perimeterOnly") is True
+        mechanical = payload.get("mechanical") is True
+        if mechanical and (not recoverable_miss or not (
+            (payload["columns"], payload["rows"]) == (2, 2) or
+            (outline and perimeter)
+        )):
+            raise ValueError("Niepoprawny plan Z etapu mechanicznego.")
+        if not mechanical and outline != perimeter:
             raise ValueError("Dopasuj plan pomiaru do operacji obrysu.")
-        if outline and any(area[axis] != bounds[axis]
+        if outline and not mechanical and any(area[axis] != bounds[axis]
                            for axis in ("X", "Y")):
             raise ValueError("Punkty obrysu muszą leżeć na granicach "
                              "przebiegu frezu, bez rozszerzania mapy.")
-        self.perimeter = outline
         below = float(payload.get("below", 0.4))
         distance = float(payload.get("distance", MAX_PROBE_TRAVEL))
         reference_limit = 10 if recoverable_miss else MAX_PROBE_TRAVEL
@@ -147,6 +162,8 @@ class SurfaceScan(ZProbe):
         self.job_id = controller.jobs.job_id if standalone_bounds is None else None
         self.columns = payload["columns"]
         self.rows = payload["rows"]
+        self.perimeter = perimeter
+        self.mechanical = mechanical
         self.area, self.points = area, points
         self.samples = []
         self.valid = False

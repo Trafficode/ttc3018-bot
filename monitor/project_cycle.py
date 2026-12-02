@@ -3,6 +3,8 @@ import copy
 import secrets
 import time
 
+from monitor.surfaces import mechanical_probe_area
+
 
 class ProjectCycle:
     def __init__(self):
@@ -57,40 +59,47 @@ class ProjectCycle:
         if not self.active() or time.monotonic()-self.heartbeat_at > 8:
             raise ValueError("Utrata kontaktu z przeglądarką. Wykonaj etap ponownie.")
 
-    def begin_probe(self, cnc, payload, bounds=None):
+    def begin_probe(self, cnc, payload, bounds=None, *, diameter=0):
         self.check_owner()
         cnc.calibration.invalidate_repeat("Rozpoczęto pomiar Z projektu.")
         stage = self.record["stage"]
         current = cnc.status()
         revision = {key: payload[key] for key in ("probe_settings_revision",) if key in payload}
-        if stage == "drilling":
-            options = {**revision, "confirmed": True, "position": current["position"],
-                       "distance": payload.get("distance", 10)}
-            if self.record["measureOnly"]:
-                cnc.probe.start(cnc, options, recoverable_miss=True)
-                cnc.surface.invalidate("Wykonano osobny pomiar Z.")
-                cnc.last_probe = cnc.probe
-            else:
-                cnc.action("probe_start", options, project_cycle=True)
-            self.probe = cnc.probe
+        mechanical = stage in ("drilling", "outline")
+        perimeter = stage == "outline" and payload.get("edgeMidpoints") is True
+        standalone = bounds is not None
+        if not standalone:
+            program = cnc.jobs.program
+            bounds = program["bounds_mm"]
+            flow = program.get("pcb_flow", {})
+            board = flow.get("boardBounds")
+            diameter = flow.get("diameterMm", 0) if stage == "outline" else 0
         else:
-            columns = payload.get("columns", 5) if stage == "isolation" else 3
-            rows = payload.get("rows", 5) if stage == "isolation" else 3
+            board = None
+        area = {axis: bounds[axis][:] for axis in ("X", "Y")}
+        if mechanical:
+            board = board or [area["X"][0], area["Y"][0],
+                              area["X"][1], area["Y"][1]]
+            area = mechanical_probe_area(board, diameter)
+            columns = rows = 3 if perimeter else 2
+        else:
+            columns = payload.get("columns", 5)
+            rows = payload.get("rows", 5)
             if not all(type(n) is int and 3 <= n <= 11 for n in (columns, rows)):
                 raise ValueError("Mapa PCB wymaga 3–11 punktów na każdej osi.")
-            bounds = bounds or cnc.jobs.program["bounds_mm"]
-            options = {**revision, "confirmed": True, "position": current["position"],
-                "job_id": cnc.jobs.job_id, "columns": columns, "rows": rows,
-                "area": {"X": bounds["X"][:], "Y": bounds["Y"][:]},
-                "below": .4, "distance": payload.get("distance", 10),
-                "perimeterOnly": stage == "outline"}
-            if self.record["measureOnly"]:
-                cnc.surface.start(cnc, options, standalone_bounds=bounds,
-                                  standalone_outline=stage == "outline", recoverable_miss=True)
-                cnc.last_probe = cnc.surface
-            else:
-                cnc.action("surface_start", options, project_cycle=True)
-            self.probe = cnc.surface
+        options = {**revision, "confirmed": True, "position": current["position"],
+                   "job_id": cnc.jobs.job_id, "columns": columns, "rows": rows,
+                   "area": area, "below": .4,
+                   "distance": payload.get("distance", 10),
+                   "perimeterOnly": perimeter, "mechanical": mechanical}
+        if standalone:
+            cnc.surface.start(cnc, options, standalone_bounds=bounds,
+                              standalone_outline=stage == "outline",
+                              recoverable_miss=True)
+            cnc.last_probe = cnc.surface
+        else:
+            cnc.action("surface_start", options, project_cycle=True)
+        self.probe = cnc.surface
         self.record.update(phase="probing", jobId=cnc.jobs.job_id)
 
     def tick(self, cnc):
@@ -109,17 +118,14 @@ class ProjectCycle:
                 if self.probe.state != "completed":
                     raise ValueError(self.probe.error or "Pomiar Z nie został ukończony.")
                 if self.record["measureOnly"]:
-                    if self.record["stage"] == "drilling":
-                        cnc.probe.completed_job_id = None
                     self.fail("", "measured")
                     return
                 if cnc.jobs.job_id != self.record["jobId"]:
                     raise ValueError("Program zmienił się po rozpoczęciu etapu.")
                 options = {"confirmed": True, "job_id": cnc.jobs.job_id}
-                if self.record["stage"] != "drilling":
-                    if not cnc.surface.valid:
-                        raise ValueError("Mapa Z jest nieaktualna.")
-                    options["surface_map_id"] = cnc.surface.map_id
+                if not cnc.surface.valid:
+                    raise ValueError("Mapa Z jest nieaktualna.")
+                options["surface_map_id"] = cnc.surface.map_id
                 cnc.action("job_start", options, project_cycle=True)
                 self.record["phase"] = "cutting"
             except Exception as error:

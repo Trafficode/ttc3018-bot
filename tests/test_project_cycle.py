@@ -260,7 +260,9 @@ class ProjectCycleTests(unittest.TestCase):
 
     def test_drilling_runs_only_one_diameter_and_requires_another_explicit_start(self):
         self.store.execute(self.request('drilling'));self.wait_phase('probing')
-        self.assertIs(self.cnc.last_probe,self.cnc.probe)
+        self.assertIs(self.cnc.last_probe,self.cnc.surface)
+        self.assertTrue(self.cnc.surface.mechanical)
+        self.assertEqual(len(self.cnc.surface.points),4)
         self.complete_probe();self.cnc.project_cycle.tick(self.cnc)
         self.assertTrue(self.cnc.jobs.active())
         self.cnc.jobs.state='completed';self.cnc.project_cycle.tick(self.cnc)
@@ -278,8 +280,18 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertFalse(self.cnc.jobs.active());self.assertIsNone(self.cnc.surface.job_id)
         self.assertFalse(any(b'M3' in command for command in self.cnc.port.writes))
 
-    def test_outline_uses_eight_frame_points_then_starts_mapped_cut(self):
+    def test_outline_uses_four_frame_corners_then_starts_mapped_cut(self):
         self.store.execute(self.request('outline'));self.wait_phase('probing')
+        self.assertTrue(self.cnc.surface.mechanical)
+        self.assertFalse(self.cnc.surface.perimeter)
+        self.assertEqual(len(self.cnc.surface.points),4)
+        self.complete_probe();self.cnc.project_cycle.tick(self.cnc)
+        self.assertEqual(self.cnc.project_cycle.record['phase'],'cutting')
+        self.assertTrue(self.cnc.jobs.status()['compensated'])
+
+    def test_outline_can_include_edge_midpoints(self):
+        self.store.execute({**self.request('outline'), 'edgeMidpoints': True})
+        self.wait_phase('probing')
         self.assertTrue(self.cnc.surface.perimeter)
         self.assertEqual(len(self.cnc.surface.points),8)
         self.complete_probe();self.cnc.project_cycle.tick(self.cnc)

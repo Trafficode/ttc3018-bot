@@ -6,6 +6,7 @@
 """Mechanical CAM shares the isolation transform, never a V-bit model."""
 
 import io
+import json
 import math
 import re
 import warnings
@@ -326,12 +327,54 @@ def drilling_programs(data, transform, preview, settings, clearance, directory):
                            "title": f"Wiertło Ø{diameter:g} mm",
                            "diameterMm": diameter, "holes": len(points),
                            "points": points, "depthMm": drill_depth,
+                           "boardBounds": preview["bounds"],
                            **details,
                            "zPreparation": "point"})
     return operations, contents
 
 
-def outline_program(preview, settings, clearance):
+def mounting_paths(holes, bounds, copper, diameter):
+    """Pocket round openings without touching copper or freeing a core."""
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
+
+    left, bottom, right, top = bounds
+    protected = unary_union([Polygon(rings[0], rings[1:]) for rings in copper])
+    openings = []
+    for (x, y), (width, height) in holes:
+        if abs(width - height) > .000001:
+            raise ValueError("Podłużny otwór montażowy wymaga osobnego CAM.")
+        if width <= diameter:
+            raise ValueError("Frez musi być mniejszy od otworu montażowego.")
+        radius = width / 2
+        if min(x - left, right - x, y - bottom, top - y) <= radius:
+            raise ValueError("Otwór montażowy przecina obrys PCB.")
+        center = Point(x, y)
+        if center.distance(protected) < radius + .005:
+            raise ValueError("Frezowanie otworu montażowego narusza miedź.")
+        if any(math.dist((x, y), old[0]) <= radius + old[1] for old in openings):
+            raise ValueError("Otwory montażowe nakładają się.")
+        openings.append(((x, y), radius))
+
+    paths = []
+    for (x, y), radius in openings:
+        orbit = radius - diameter / 2
+        rings = math.ceil(orbit / (diameter * .4))
+        points = [(x, y)]
+        for ring in range(1, rings + 1):
+            distance = orbit * ring / rings
+            # Keep polygonal approximation error below 0.005 mm.
+            count = max(12, math.ceil(math.pi / math.acos(
+                max(-1, 1 - .005 / distance))))
+            points.extend((x + distance * math.cos(angle),
+                           y + distance * math.sin(angle))
+                          for i in range(count + 1)
+                          for angle in (2 * math.pi * i / count,))
+        paths.append(points)
+    return paths
+
+
+def outline_program(preview, settings, clearance, mounting=()):
     """Offset by the actual end-mill radius; keep the selected retention."""
     settings = resolved_outline_settings(settings)
     operations = []
@@ -348,6 +391,22 @@ def outline_program(preview, settings, clearance):
         final_depth = settings["thicknessMm"] - settings["skinMm"]
     passes = math.ceil(final_depth / settings["stepDownMm"])
     lines = startup(clearance, settings["millPower"])
+    pockets = mounting_paths(mounting, preview["bounds"],
+                             preview.get("copper", []), 2 * radius) if mounting else []
+    pocket_depth = settings["thicknessMm"] + (settings["breakthroughMm"] or .1)
+    if pockets and ("cuttingLengthMm" in settings and
+                    pocket_depth > settings["cuttingLengthMm"]):
+        raise ValueError("Frez jest za krótki do otworów na wylot.")
+    pocket_passes = math.ceil(pocket_depth / settings["stepDownMm"])
+    for path in pockets:
+        start_x, start_y = path[0]
+        for level in range(1, pocket_passes + 1):
+            cut = min(pocket_depth, level * settings["stepDownMm"])
+            lines.extend([f"G0 X{start_x:.5f} Y{start_y:.5f}",
+                          f"G1 Z{-cut:.5f} F{settings['millPlunge']:g}"])
+            lines.extend(f"G1 X{x:.5f} Y{y:.5f} F{settings['millFeed']:g}"
+                         for x, y in path[1:])
+            lines.append(f"G0 Z{clearance:g}")
     corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
     for level in range(1, passes + 1):
         cut = min(final_depth, level * settings["stepDownMm"])
@@ -379,9 +438,11 @@ def outline_program(preview, settings, clearance):
                        "diameterMm": diameter, "depthMm": final_depth,
                        "passes": passes, "retention": settings["retention"],
                        "stepDownMm": settings["stepDownMm"],
+                       "boardBounds": preview["bounds"],
                        **({"tabWidthMm": settings["tabWidthMm"]}
                           if settings["retention"] == "tabs" else {}),
-                       "path": corners, "zPreparation": "grid3"})
+                       "path": corners, "pockets": pockets,
+                       "mountingHoles": len(pockets), "zPreparation": "grid3"})
     return operations, contents
 
 
@@ -401,7 +462,21 @@ def mechanical_programs(data, transform, preview, settings, clearance,
             records, programs = drilling_programs(
                 data, transform, preview, values, height, directory)
         else:
-            records, programs = outline_program(preview, values, height)
+            from monitor.project_bundle import read_bundle
+            manifest = None
+            if data:
+                with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                    if "machining-project.json" in archive.namelist():
+                        manifest = json.loads(archive.read("machining-project.json"))
+            mounting = []
+            if manifest:
+                bundle = read_bundle(data, {"boardHash": manifest["sourceHash"],
+                                           "side": manifest["side"]}, True)
+                a, b, c, d, tx, ty = transform["matrix"]
+                mounting = [((a * hole["x"] + b * hole["y"] + tx,
+                              c * hole["x"] + d * hole["y"] + ty), hole["size"])
+                            for hole in bundle["mounting"]]
+            records, programs = outline_program(preview, values, height, mounting)
         operations.extend(records)
         contents.update(programs)
     return operations, contents

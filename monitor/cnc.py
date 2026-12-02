@@ -762,7 +762,14 @@ class Controller:
                                          "nie uruchamiaj go drugi raz.")
                     if "xy_feed" in payload or payload.get("service_depth"):
                         raise ValueError("Zlecenie PCB wymaga parametrów CAM.")
-                    if flow["zPreparation"] == "grid3":
+                    mechanical_map = bool(project_cycle and
+                                          flow["kind"] in ("drilling", "outline"))
+                    if mechanical_map:
+                        if not payload.get("surface_map_id") or not getattr(
+                            self.surface, "mechanical", False
+                        ):
+                            raise ValueError("Wykonaj świeży pomiar Z na ramie PCB.")
+                    elif flow["zPreparation"] == "grid3":
                         if not payload.get("surface_map_id") or (
                             getattr(self.surface, "columns", 0) < 3
                             or getattr(self.surface, "rows", 0) < 3
@@ -773,7 +780,7 @@ class Controller:
                         raise ValueError("Wykonaj nowy pomiar zera Z "
                                          "po zmianie wiertła.")
                     offset = live_offset(self._line("$#"))
-                    if flow["kind"] == "drilling" and (
+                    if flow["kind"] == "drilling" and not mechanical_map and (
                         self.probe.completed_offset is None or any(
                             abs(a-b) > .002 for a, b in zip(
                                 offset, self.probe.completed_offset)
@@ -786,7 +793,7 @@ class Controller:
                     ):
                         raise ValueError("Zero X/Y zlecenia zmieniło się.")
                     flow["xyOffset"] = offset[:2]
-                    if flow["kind"] == "outline" and not getattr(
+                    if flow["kind"] == "outline" and not mechanical_map and not getattr(
                         self.surface, "perimeter", False
                     ):
                         raise ValueError("Obrys wymaga pomiaru 8 punktów "

@@ -23,8 +23,11 @@ The material/XY toolbar, stage selector, preview and action panel fit a typical
 landscape workstation. Mount the displayed tool, connect at the station, verify
 the probe contact/release and press **Wykonaj etap**.
 The existing confirmation dialog remains mandatory. Isolation offers 3–11 points
-per axis (default 5×5, including rectangular grids), drilling uses a point, and
-outline measures the eight perimeter points on intact copper outside the board.
+per axis (default 5×5, including rectangular grids). Drilling and outline
+each touch the reference and measure four corners of the intact copper frame.
+The frame is 1 mm outside the finished board, or the end-mill radius plus
+0.25 mm if that is greater. Outline can also measure the four edge midpoints.
+Return the mounted tool to the same intact copper reference before confirming.
 The preview and confirmation use the selected grid. Changing its dimensions
 requires a new matching map before Start; spacing must be at least 0.01 mm.
 The single dialog explicitly authorizes spindle startup after successful CAM and
@@ -34,8 +37,8 @@ Every drilling diameter still requires a physical tool change and another explic
 
 **Tylko pomiar Z** references and measures the source board area without needing
 CAM or material thickness and never starts machining. Its diagnostic map has no
-production job identity; executing a stage always measures again against the exact
-validated program bounds. Outline measurement uses the selected mill-radius frame.
+production job identity. A machining cycle measures again with the mounted tool
+and checks that the frame covers the validated program.
 **Ponów przygotowanie** is a small secondary recovery action after CAM failure.
 
 ### Probe readiness and retry
@@ -162,11 +165,16 @@ The library ingestion token cannot use these routes or control the machine.
 
 ## CAD import contract
 
-`machining-project.json` schema 1 binds exactly three stage files to the source
+`machining-project.json` binds exactly three stages to the source
 board hash, side, shared absolute KiCad datum and Gerber-mm bounds. Each stage
 has a file name and SHA-256. `tht-holes.json` has the same source hash and semantic
-component-pad holes; vias and mechanical holes are excluded. Slots/unknown holes
-disable only drilling. All geometry uses one transform, including B.Cu mirroring.
+component-pad holes. Slots or unknown component-pad holes disable drilling.
+Schema 2 additionally binds `mounting-holes.json` to outline. Round mechanical
+holes are pocketed through the laminate before the outer profile, using the
+same centre-cutting end mill and depth steps. Slots, overlapping openings,
+an oversized tool or a sweep touching copper block outline preparation.
+A retained outer skin uses a 0.1 mm backing entry for the pockets. All geometry
+uses one transform, including B.Cu mirroring. Schema 1 archives remain readable.
 Path traversal, repeated ZIP members, oversized files, invalid coordinates and
 changed hashes are rejected. Only warning-level `silk_overlap`, `silk_over_copper`
 and `silk_edge_clearance` entries explicitly marked `informational: true` may

@@ -73,17 +73,18 @@ mechanical parameters and the existing Default profile, never V-bit compensation
 The application switches that profile only on the operator's explicit stage load.
 
 Isolation requires a fresh grid of at least 3 by 3. Every drill change requires a
-fresh successful one-point Z probe tied to the exact loaded job, with unchanged
-work offsets. For new drilling profiles the operator's tip overrun includes the
+fresh reference and four frame corners in the guided Project view. The legacy
+manual drilling flow uses a one-point Z probe. Both bind to the exact loaded
+job and unchanged work offsets. The operator's tip overrun includes the
 required allowance; there is no separate uncertainty field or allowance gate.
 Old API recipes keep the preceding-map spread plus uncertainty check.
 
-Outline probing uses eight points: corners and side midpoints in a 3 by 3 layout,
-with the centre omitted. These lie on the still-continuous copper frame outside
-the PCB. The setup requires at least 2 mm of supported blank beyond each edge,
+Guided outline probes the reference and four corners on the uncut copper
+frame. The optional edge midpoints and legacy manual outline use an eight-point
+perimeter. The setup requires at least 2 mm of supported blank beyond each edge,
 safe clamps and verified electrical continuity. The centre is virtual only in
-the interpolation lattice; it is never represented as a measured point. All
-outline cutting lies on the measured boundary. Do not use arbitrary disconnected
+the interpolation lattice in eight-point mode. The guided frame surrounds the
+entire program, including any internal mounting holes. Do not use disconnected
 PCB copper, holes or milled grooves as electrical references. A removable touch
 plate with thickness compensation is not implemented by this flow.
 

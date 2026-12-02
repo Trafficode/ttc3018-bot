@@ -55,6 +55,13 @@ class PcbProjects:
                 report, geometry = mechanical_preview(data, package["project"], 3, Path(directory))
             matrix = report["transform"]["matrix"]
             geometry["holes"] = [{"point": [matrix[0]*h["x"]+matrix[4], matrix[3]*h["y"]+matrix[5]], "diameterMm": h["diameterMm"]} for h in summary.get("holes", [])]
+            geometry["mountingHoles"] = [
+                {"point": [matrix[0]*hole["x"]+matrix[4],
+                           matrix[3]*hole["y"]+matrix[5]],
+                 "diameterMm": hole["size"][0]}
+                for hole in summary.get("mounting", ())
+                if hole["size"][0] == hole["size"][1]
+            ]
             if len(self.previews) >= 20:
                 self.previews.clear()
             self.previews[package_id] = geometry
@@ -118,15 +125,16 @@ class PcbProjects:
                         box = bundle_summary(data, package["project"]).get("boundsMm")
                         if not box:
                             raise ValueError("Brak obszaru pomiaru PCB.")
-                        margin = 0
+                        diameter = 0
                         if stage == "outline":
                             selected = self.profiles.get(payload.get("profileId"))
                             if selected["fingerprint"] != payload.get("fingerprint"):
                                 raise ValueError("Profil narzędzia zmienił się. Sprawdź obszar pomiaru.")
-                            margin = selected["values"]["millDiameterMm"]/2
-                        bounds = {"X": [-margin, box[2]-box[0]+margin], "Y": [-margin, box[3]-box[1]+margin]}
+                            diameter = selected["values"]["millDiameterMm"]
+                        bounds = {"X": [0, box[2]-box[0]], "Y": [0, box[3]-box[1]]}
                         cycle.record["phase"] = "loading"
-                        cycle.begin_probe(self.cnc, payload, bounds)
+                        cycle.begin_probe(self.cnc, payload, bounds,
+                                          diameter=diameter)
                         return
                     current = self.state(run).get("stageStates", {}).get(stage, {})
                     isolation_changed = stage == "isolation" and (
