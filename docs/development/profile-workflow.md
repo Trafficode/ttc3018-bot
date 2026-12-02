@@ -33,6 +33,13 @@ steps of 0.001. Either field can inherit the controller value from before the
 job. These options apply to profile test cuts and validated CAM using the
 matching saved profile revision.
 
+The editor estimates junction speed and braking distance for a 90° turn from
+X to Y after a straight long enough to reach the selected XY feed. Short
+segments and other angles produce different results. Inherited values use the
+controller's readback when available. With no readback, the editor labels
+reference inputs of 10 mm/s² and 0.010 mm for any missing setting. The profile
+test's separate corner feed can lower the approach speed on the actual coupon.
+
 The job drains the motion queue and checks Idle before writing settings. If a
 pass includes an operator stop, the change follows the operator's pass start.
 The panel verifies the settings by readback and restores the original values

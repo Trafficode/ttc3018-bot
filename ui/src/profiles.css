@@ -38,6 +38,11 @@
 .profile-pass-motion{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:8px 12px;min-width:0;margin:0;padding:4px 8px 8px;border:1px solid var(--border);border-radius:8px}
 .profile-pass-motion legend{font-size:12px;padding:0 4px}
 .profile-pass-motion .app-select{min-width:0;margin:0}
+.profile-motion-estimate{grid-column:1/-1;display:grid;gap:4px;padding-top:6px;border-top:1px solid var(--border)}
+.profile-motion-estimate small{color:var(--muted)}
+.profile-motion-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:4px 12px;font-size:12px}
+.profile-motion-results span{display:flex;flex-wrap:wrap;gap:2px 6px}
+.profile-motion-results strong{font-variant-numeric:tabular-nums}
 .profile-pass-list .profile-pass-add{justify-self:start;display:inline-flex;align-items:center;gap:6px}
 @media(max-width:720px){
   .profile-pass-row{grid-template-columns:repeat(3,minmax(0,1fr)) 36px}

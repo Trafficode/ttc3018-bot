@@ -2,6 +2,7 @@ import {useState} from 'preact/hooks';
 import {IconPlus,IconTrash} from '@tabler/icons-preact';
 import {ParameterField} from './ParameterField.jsx';
 import {AppSelect} from './AppSelect.jsx';
+import {estimateRightAngle} from './pass-motion.js';
 import './profiles.css';
 
 export const defaultProfile={id:'default',name:'Domyślny',model:null,fingerprint:'default',depth:.05,conditions:{tip:.1,angle:30,feed:100,plunge:20,power:300}};
@@ -35,15 +36,15 @@ const optionalFeedChoices=[1,...feedChoices];
 const commonFields=['tip','angle','plunge'];
 const inheritedMotion={value:'',label:'Z ustawień sterownika'};
 const accelerationChoices=[inheritedMotion,...Array.from({length:10},(_,i)=>({value:i+1,label:String(i+1)}))];
-const junctionFormat=value=>Number(value).toFixed(3).replace('.',',');
+const millimetresToThousandths=value=>Number(value).toFixed(3).replace('.',',');
 const junctionChoices=[inheritedMotion,...Array.from({length:10},(_,i)=>({
-  value:(i+1)/1000,label:junctionFormat((i+1)/1000)}))];
+  value:(i+1)/1000,label:millimetresToThousandths((i+1)/1000)}))];
 export const formatDepthLevels=levels=>levels.map(level=>Number(level).toLocaleString('pl-PL',{
   minimumFractionDigits:2,maximumFractionDigits:5})).join(' → ');
 export const formatPassSettings=({depth,feed,power,stop_before,acceleration,junction_deviation})=>[
   `${formatDepthLevels([depth])} mm`,`${feed} mm/min`,`${power/10}%`,
   acceleration&&`rozpędzanie i hamowanie ${acceleration} mm/s²`,
-  junction_deviation&&`narożniki ${junctionFormat(junction_deviation)} mm`,
+  junction_deviation&&`narożniki ${millimetresToThousandths(junction_deviation)} mm`,
   stop_before&&'zatrzymanie przed startem',
 ].filter(Boolean).join(' · ');
 
@@ -72,7 +73,28 @@ const validPasses=rows=>rows.every((row,index)=>row.depth>=.001&&row.depth<=.3&&
   row.feed>=1&&row.feed<=300&&row.power>=1&&row.power<=1000&&(!index||row.depth>=rows[index-1].depth))&&
   (!rows.length||rows.at(-1).depth>=.01);
 
-function PassList({id, rows, fallback, optional=false, disabled, onChange}) {
+const cornerSpeedFormat=new Intl.NumberFormat('pl-PL',{maximumFractionDigits:1});
+
+function PassMotionEstimate({row,info}) {
+  const estimate=estimateRightAngle(row,info);
+  if(!estimate)return null;
+  const {speed,brakingDistance,referenceAxes,referenceAcceleration,referenceJunction}=estimate;
+  const reference=[
+    referenceAcceleration&&`${referenceAxes.join('/')} ${referenceAcceleration} mm/s²`,
+    referenceJunction!=null&&`narożniki ${millimetresToThousandths(referenceJunction)} mm`,
+  ].filter(Boolean);
+  return <output class="profile-motion-estimate">
+    <small>Szacunek dla zakrętu 90° X → Y przy pełnym posuwie na prostej.</small>
+    <span class="profile-motion-results">
+      <span>Prędkość w rogu <strong>{cornerSpeedFormat.format(speed)} mm/min</strong></span>
+      <span>Początek hamowania <strong>{brakingDistance>0?
+        `${brakingDistance<.001?'< 0,001':millimetresToThousandths(brakingDistance)} mm przed rogiem`:'Pełny posuw przez róg'}</strong></span>
+    </span>
+    {reference.length>0&&<small>Do obliczeń bez odczytu sterownika: {reference.join(' · ')}.</small>}
+  </output>;
+}
+
+function PassList({id, rows, fallback, optional=false, disabled, onChange, info}) {
   const depth=rows.at(-1)?.depth;
   function edit(index,key,value) {
     onChange(rows.map((row,i)=>i===index?{...row,[key]:value}:row));
@@ -102,6 +124,7 @@ function PassList({id, rows, fallback, optional=false, disabled, onChange}) {
         <AppSelect id={`${id}-${index}-junction`} label="Przejazd przez narożniki · mm"
           value={row.junction_deviation??''} options={junctionChoices} disabled={disabled}
           onChange={value=>edit(index,'junction_deviation',value)}/>
+        <PassMotionEstimate row={row} info={info}/>
       </fieldset>
       <label class="profile-pass-wait"><input id={`${id}-${index}-stop`} type="checkbox"
         checked={!!row.stop_before} disabled={disabled}
@@ -130,6 +153,7 @@ export function ParkedPass({controller,job}) {
 export function ProfileSettings({controller,profile,creating,locked,ask,onSaved,onCancel,onDirty}) {
   const base=creating?defaultProfile:profile;
   const readonly=!creating&&profile.id==='default';
+  const info=controller.cnc.value.info;
   const [name,setName]=useState(creating?'':profile.name);
   const [tool,setTool]=useState({...base.conditions});
   const [passes,setPasses]=useState(()=>initialPasses(base));
@@ -181,7 +205,7 @@ export function ProfileSettings({controller,profile,creating,locked,ask,onSaved,
       {common.map(renderField)}
     </div></fieldset>
     <fieldset class="profile-fieldset"><legend>Frezowanie ścieżek</legend>
-      <PassList id="profile-cut" rows={passes} disabled={readonly||disabled}
+      <PassList id="profile-cut" rows={passes} disabled={readonly||disabled} info={info}
         onChange={rows=>{setPasses(rows);change();}}/>
       <div class="profile-tool-grid">
         <ParameterField id="profile-corner-feed" label="Posuw na zakrętach · mm/min" value={cornerFeed}
@@ -190,7 +214,7 @@ export function ProfileSettings({controller,profile,creating,locked,ask,onSaved,
           disabled={readonly||disabled} onChange={value=>{setCornerFeed(value);change();}}/>
     </div></fieldset>
     <fieldset class="profile-fieldset"><legend>Płytki obrys frezem V</legend>
-      <PassList id="profile-outline" rows={outline} fallback={final} optional disabled={readonly||disabled}
+      <PassList id="profile-outline" rows={outline} fallback={final} optional disabled={readonly||disabled} info={info}
         onChange={rows=>{setOutline(rows);change();}}/>
       {!outline.length&&<small>Obrys projektu jest wyłączony. Parametry opcjonalnego obrysu wzoru znajdziesz w etapie Test.</small>}
     </fieldset>
