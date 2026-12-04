@@ -32,8 +32,10 @@ Never advance automatically across drill diameters or stages. Show the source
 layout/probe plan independently of CAM; keep recovery actions secondary. A
 "Tylko pomiar Z" diagnostic measurement must never authorize machining.
 
-Project isolation may generate a pad/track reduction candidate for tight gaps.
-Keep the real calibrated cutter footprint and show the predicted copper loss.
+Project isolation may generate a pad/track reduction candidate when the
+calibrated groove is wider than a copper gap. Local pad undercut is an allowed
+machining compromise. Keep the actual groove width at the selected depth and
+show the predicted copper loss so the operator can judge the remaining solder land.
 Require explicit approval bound to the exact CAM and review IDs before loading
 or probing. Remaining shorts, erased islands and severed conductors still block.
 Never implement this by globally ignoring geometry checks or faking tool width.
