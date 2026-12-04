@@ -5,6 +5,10 @@ one revision-bound CAD ZIP with computed copper, semantic THT holes and outline.
 The operator sets measured laminate thickness once and uses the permanent
 **Ścieżki / Otwory / Obrys** selector.
 
+The [built-in 3.3 V regulator demo](../reference/demo-3v3.md) is available in Projects
+without a Tractor import. Its source is packaged with the application and
+does not use a slot in the imported collection.
+
 Each stage is independent. A missing profile, absent THT holes or failed isolation
 does not block preparing another stage. Profiles are created in Profiles before
 starting the job; the Project view only selects a profile when several exist.
@@ -81,7 +85,9 @@ new explicit start. It never grants a valid map or bypasses machine guards.
 Project isolation first tries the original protected-copper contours. If they
 cannot isolate the board, its isolated worker may compute a reduction candidate:
 sampled boundary Voronoi territories share tight gaps at their approximate medial
-line. The actual calibrated diameter and fixed depth do not change. The emitted
+line. A groove wider than the gap can intentionally undercut pad edges if the
+operator approves the predicted loss and the remaining pads are suitable for
+assembly. The actual calibrated diameter and fixed depth do not change. The emitted
 rounded NC is checked again: each original connected copper island must still
 intersect exactly one remaining conductor, and different islands cannot share
 one conductor. Erased islands, split conductors and remaining bridges block.

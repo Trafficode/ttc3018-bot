@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from monitor.cnc import Controller, SERIAL_PATH
 from monitor.usb_presence import UsbPresence
 from monitor.library import PackageLibrary
+from monitor.demo_project import regulator_demo_package
 from monitor.library_http import library_request
 from monitor.cam import CamCollection
 from monitor.cam_http import cam_request
@@ -234,7 +235,8 @@ class MonitorServer(ThreadingHTTPServer):
         self.cnc_usb = UsbPresence(SERIAL_PATH)
         self.control_token = secrets.token_urlsafe(32)
         self.library = PackageLibrary(
-            Path.home() / ".local/share/bark-beetle/library"
+            Path.home() / ".local/share/bark-beetle/library",
+            builtin=regulator_demo_package(),
         )
         self.cam = CamCollection(
             Path.home() / ".local/share/bark-beetle/cam", self.library)

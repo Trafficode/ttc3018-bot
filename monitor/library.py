@@ -6,6 +6,7 @@
 """Store CAD attachments and validated NC programs independently of jobs."""
 
 import base64
+import copy
 import hashlib
 import json
 import os
@@ -107,9 +108,20 @@ def validate_package(payload):
 class PackageLibrary:
     """Atomic local collection. Import never loads a job or touches USB."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, builtin=None):
         self.root = Path(root)
         self.lock = threading.RLock()
+        self.builtin = None
+        self.builtin_contents = {}
+        if builtin is not None:
+            from monitor.project_bundle import bundle_summary
+
+            package_id, manifest, self.builtin_contents = validate_package(builtin)
+            for record in manifest["files"]:
+                if record["kind"] == "cad":
+                    record["machining"] = bundle_summary(
+                        self.builtin_contents[record["name"]], manifest["project"])
+            self.builtin = {**manifest, "id": package_id, "builtin": True}
 
     def _directory(self, package_id):
         if not isinstance(package_id, str) or not HASH.fullmatch(package_id):
@@ -121,6 +133,8 @@ class PackageLibrary:
 
     def get(self, package_id):
         """Read stored metadata; original file hashes are checked on use."""
+        if self.builtin and package_id == self.builtin["id"]:
+            return copy.deepcopy(self.builtin)
         directory = self._directory(package_id)
         try:
             manifest = json.loads((directory / "manifest.json").read_text())
@@ -139,6 +153,15 @@ class PackageLibrary:
 
     def list(self):
         """Return bounded metadata only, never program contents."""
+        stored = self._stored_packages()
+        if self.builtin:
+            demo_id = self.builtin["project"]["id"]
+            return [copy.deepcopy(self.builtin), *(
+                item for item in stored if item.get("project", {}).get("id") != demo_id
+            )]
+        return stored
+
+    def _stored_packages(self):
         if not self.root.exists():
             return []
         result = []
@@ -158,13 +181,16 @@ class PackageLibrary:
                        if item["name"] == name), None)
         if record is None or not NAME.fullmatch(name):
             raise ValueError("Nie znaleziono pliku w pakiecie.")
-        filename = self._directory(package_id) / name
-        if filename.is_symlink():
-            raise ValueError("Niedozwolony plik pakietu.")
-        try:
-            data = filename.read_bytes()
-        except OSError as error:
-            raise ValueError("Plik pakietu jest niedostępny.") from error
+        if self.builtin and package_id == self.builtin["id"]:
+            data = self.builtin_contents[name]
+        else:
+            filename = self._directory(package_id) / name
+            if filename.is_symlink():
+                raise ValueError("Niedozwolony plik pakietu.")
+            try:
+                data = filename.read_bytes()
+            except OSError as error:
+                raise ValueError("Plik pakietu jest niedostępny.") from error
         if len(data) != record["bytes"] or digest(data) != record["sha256"]:
             raise ValueError("Plik pakietu został zmieniony.")
         return record, data
@@ -181,6 +207,8 @@ class PackageLibrary:
     def import_package(self, payload):
         """Commit all files together; failures leave no visible partial job."""
         package_id, manifest, contents = validate_package(payload)
+        if self.builtin and manifest["project"]["id"] == self.builtin["project"]["id"]:
+            raise ValueError("Wbudowany projekt demo nie podlega importowi.")
         with self.lock:
             self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
             destination = self._directory(package_id)
@@ -189,7 +217,7 @@ class PackageLibrary:
                 for record in existing["files"]:
                     self.file(package_id, record["name"])
                 return {"package": existing, "duplicate": True}
-            entries = self.list()
+            entries = self._stored_packages()
             used = sum(item["bytes"] for entry in entries
                        for item in entry.get("files", []))
             if len(entries) >= 200 or used + sum(map(len, contents.values())) > (

@@ -144,8 +144,7 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove}){
     const latest=new Map();for(const item of packages){const key=item.project.id;if(!latest.has(key))latest.set(key,item);}
     return <section class="pcb-projects"><div class="project-list-heading"><h2>Projekty PCB</h2><button type="button" aria-label="Odśwież projekty" disabled={locked} onClick={refreshSources}><IconRefresh size={18}/></button></div>
       <p class="project-hint">Projekt zawiera ścieżki, otwory THT i obrys.</p>
-      <div class="project-list">{[...latest.values()].map(item=><button type="button" key={item.id} disabled={locked} onClick={()=>chooseProject(item.id)}><strong>{item.project.name}</strong><span>{item.project.side} · {new Date(item.receivedAt).toLocaleDateString('pl-PL')}</span></button>)}</div>
-      {!packages.length&&<p>Brak projektów. Wyślij projekt PCB z Tractora do kolekcji frezarki.</p>}
+      <div class="project-list">{[...latest.values()].map(item=><button type="button" key={item.id} disabled={locked} onClick={()=>chooseProject(item.id)}><strong>{item.project.name}</strong><span>{item.builtin?'Wbudowany projekt':`${item.project.side} · ${new Date(item.receivedAt).toLocaleDateString('pl-PL')}`}</span></button>)}</div>
       {error&&<p role="alert">{error}</p>}
       <button type="button" class="text-button manual-import" disabled={locked} onClick={onManual}><IconFileImport size={17}/>Import pojedynczego pliku NC</button>
     </section>;
