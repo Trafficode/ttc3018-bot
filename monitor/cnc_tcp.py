@@ -18,6 +18,14 @@ class GrblTcp:
             raise
         self.connection = connection
         self.buffer = bytearray()
+        self.received = self.sent = 0
+        self.last_rx = self.last_tx = None
+
+    def traffic(self):
+        now = time.monotonic()
+        return {"rx_bytes":self.received, "tx_bytes":self.sent, "buffered":len(self.buffer),
+                "last_rx_s":round(now-self.last_rx, 3) if self.last_rx is not None else None,
+                "last_tx_s":round(now-self.last_tx, 3) if self.last_tx is not None else None}
 
     def _receive(self, timeout):
         ready, _, _ = select.select([self.connection], [], [], timeout)
@@ -27,6 +35,8 @@ class GrblTcp:
         if not chunk:
             raise ConnectionError("Sterownik zamknął połączenie Wi-Fi.")
         self.buffer.extend(chunk)
+        self.received += len(chunk)
+        self.last_rx = time.monotonic()
         return True
 
     def _take(self, size):
@@ -58,6 +68,8 @@ class GrblTcp:
 
     def write(self, data):
         self.connection.sendall(data)
+        self.sent += len(data)
+        self.last_tx = time.monotonic()
         return len(data)
 
     def close(self):

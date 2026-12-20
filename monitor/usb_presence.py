@@ -51,7 +51,7 @@ class UsbPresence:
                 self.device_path = device
                 self.observation["returns"] += 1
                 self.observation["available"] = True
-        logging.info("CNC USB %s", "detected" if action == "add" else "removed")
+        logging.info("CNC USB %s: path=%s", "detected" if action == "add" else "removed", device)
 
     def _check(self, now):
         with self.lock:

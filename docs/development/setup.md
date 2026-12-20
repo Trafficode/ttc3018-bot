@@ -82,14 +82,32 @@ show no entries). To retain troubleshooting evidence across reboots, install
 `systemd/ttc-diagnostics.service` as a user unit and enable/start that unit only.
 It does not require restarting the existing monitor or opening CNC USB.
 
-The independent recorder reads only loopback GET `/api/status` every two seconds
-and follows the monitor's existing journal. It writes private, timestamped JSON
+The independent recorder reads loopback GET `/api/status` every two seconds
+and follows CNC service events and relevant kernel USB, WLAN and voltage messages. It writes private, timestamped JSON
 under `~/.local/share/bark-beetle/diagnostics/cnc-diagnostics.jsonl`, with five
 rotated backups and a 10 MiB limit per file (approximately 60 MiB maximum).
 It records changes in position, state, job/probe progress, errors and service
 messages. Status credentials and camera images are excluded. A 60-second heartbeat
 distinguishes a quiet controller from a stopped recorder. This is sampled
 diagnostics, not an exact serial transcript or a replacement for controller logs.
+
+Each record includes the host boot ID and monotonic time so clock corrections
+can be distinguished from restarts. On link changes and every ten seconds while
+connected, `host_link` records available RPi Wi-Fi signal and retry counters,
+undervoltage and TCP retransmission/RTT observations from the existing socket.
+USB presence and firmware boot events have distinct sources. The RPi voltage
+indicator and wireless signal describe the host. A GRBL banner alone does
+not identify the cause of an ESP32 reset. A job abort can itself send a reset.
+
+USB presence monitoring starts automatically without opening the serial port.
+The first confirmed **Połącz** opens USB for diagnostics when available. With
+Wi-Fi selected this requires a fresh Idle report and M5 before opening USB.
+Opening the onboard USB bridge may reset the ESP32. The monitor records received
+ESP32 reset reasons, watchdog/panic, brownout, GRBL banners and alarms. On USB
+it records from the sender's stream. When using Wi-Fi or after an operator
+disconnect, the same descriptor listens without sending commands. Starting the
+service and automatic network retry never open USB. After a service restart or
+USB unplug, the next operator connection reestablishes USB diagnostics.
 
 The helper never imports the controller, sends POST requests, loads a program,
 changes connection state or moves the machine. Preserve deployed files before
