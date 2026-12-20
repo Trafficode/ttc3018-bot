@@ -90,7 +90,9 @@ def validate_package(payload):
         if kind == "cad":
             from monitor.project_bundle import bundle_summary
             machining = bundle_summary(data, project)
-            if machining["version"] == 1:
+            # V2 archives were stored without this field. Adding it would
+            # change their package ID on a retry of the same upload.
+            if machining["version"] in (1, 3):
                 record["machining"] = machining
         records.append(record)
         contents[name] = data

@@ -59,7 +59,7 @@ def _read_bundle(data, project, required):
         manifest = json.loads(archive.read("machining-project.json"))
         if not isinstance(manifest, dict) or (
             type(manifest.get("schemaVersion")) is not int or
-            manifest["schemaVersion"] not in (1, 2) or
+            manifest["schemaVersion"] not in (1, 2, 3) or
             manifest.get("sourceHash") != project["boardHash"] or
             manifest.get("side") != project["side"] or
             manifest.get("datum") != DATUM
@@ -120,7 +120,8 @@ def _read_bundle(data, project, required):
         if bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
             raise ValueError("Niepoprawny obrys projektu PCB.")
         mounting = []
-        if manifest["schemaVersion"] == 2:
+        version = manifest["schemaVersion"]
+        if version == 2 or (version == 3 and "mounting" in stages["outline"]):
             record = stages["outline"].get("mounting")
             if not isinstance(record, dict) or record.get("file") != (
                 "mounting-holes.json"
@@ -130,9 +131,55 @@ def _read_bundle(data, project, required):
             if hashlib.sha256(content).hexdigest() != record.get("sha256"):
                 raise ValueError("Zmieniono plik otworów montażowych.")
             mounting = mounting_inventory(content, project["boardHash"], identities)
+        elif "mounting" in stages["outline"] or "mounting-holes.json" in names:
+            raise ValueError("Brak powiązania pliku otworów montażowych z obrysem.")
+        slots = []
+        if version == 3:
+            record = stages["outline"].get("slots")
+            name = "plated-slots.json"
+            if (not isinstance(record, dict) or record.get("file") != name
+                    or name not in names):
+                raise ValueError("Brak pliku otworów podłużnych.")
+            content = archive.read(name)
+            if hashlib.sha256(content).hexdigest() != record.get("sha256"):
+                raise ValueError("Zmieniono plik otworów podłużnych.")
+            slots = slot_inventory(content, project["boardHash"], identities)
+        elif "slots" in stages["outline"] or "plated-slots.json" in names:
+            raise ValueError("Otwory podłużne wymagają paczki w wersji 3.")
         return {"manifest": manifest, "holes": checked,
                 "unsupported": unsupported, "boundsMm": bounds,
-                "mounting": mounting}
+                "mounting": mounting, "slots": slots}
+
+
+def slot_inventory(content, source_hash, identities):
+    """Read only explicitly assigned plated slots in the board datum."""
+    data = json.loads(content)
+    if (not isinstance(data, dict) or data.get("sourceHash") != source_hash
+            or data.get("coordinateSpace") != "gerber-mm"):
+        raise ValueError("Otwory podłużne nie odpowiadają wersji PCB.")
+    holes = data.get("holes")
+    if not isinstance(holes, list) or not 1 <= len(holes) <= 100:
+        raise ValueError("Niepoprawny wykaz otworów podłużnych.")
+    result = []
+    for hole in holes:
+        if not isinstance(hole, dict):
+            raise ValueError("Niepoprawny otwór podłużny.")
+        identity = hole.get("id")
+        if (not isinstance(identity, str) or not 1 <= len(identity) <= 100
+                or identity in identities):
+            raise ValueError("Niepoprawny identyfikator otworu podłużnego.")
+        identities.add(identity)
+        ends = hole.get("slotEnds")
+        if not isinstance(ends, list) or len(ends) != 2 or any(
+            not isinstance(p, list) or len(p) != 2 for p in ends
+        ):
+            raise ValueError("Brak końców otworu podłużnego.")
+        points = [[finite(x), finite(y)] for x, y in ends]
+        if not .01 <= math.dist(*points) <= 30:
+            raise ValueError("Niepoprawna długość otworu podłużnego.")
+        result.append({"slotEnds": points,
+                       "diameterMm": finite(hole.get("diameterMm"), .5, 3)})
+    return result
 
 
 def mounting_inventory(content, source_hash, identities):
@@ -176,14 +223,16 @@ def bundle_summary(data, project):
     return {"version": bundle["manifest"]["schemaVersion"],
             "boundsMm": bundle["boundsMm"],
             "stages": {"isolation": {"available": True},
-                "outline": {"available": True},
+                "outline": {"available": True, **({"platedSlots": len(bundle["slots"])}
+                            if bundle["slots"] else {})},
                 "drilling": {"available": bool(holes) and not bundle[
                     "unsupported"], "count": len(holes),
                     "diametersMm": sorted({h["diameterMm"] for h in holes}),
                     "reason": "Nietypowe otwory wymagają osobnej obróbki." if (
                         bundle["unsupported"]) else "" if holes else (
                             "Projekt nie zawiera otworów THT.")}},
-            "holes": holes, "mounting": bundle["mounting"]}
+            "holes": holes, "mounting": bundle["mounting"],
+            **({"slots": bundle["slots"]} if bundle["slots"] else {})}
 
 # ---------------------------------------------------------------------------
 # end of file

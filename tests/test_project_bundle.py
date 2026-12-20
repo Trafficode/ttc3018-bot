@@ -14,7 +14,8 @@ import unittest
 import zipfile
 
 from monitor.library import PackageLibrary
-from monitor.pcb_flow import mechanical_programs, mounting_paths, validate_flow
+from monitor.pcb_flow import (mechanical_programs, mounting_paths,
+                              plated_slot_paths, validate_flow)
 from monitor.project_bundle import read_bundle, bundle_summary
 from project_fixture import project_archive, zip_files
 from test_cam import package
@@ -100,6 +101,69 @@ class ProjectBundleTests(unittest.TestCase):
         files[name] += b" "
         with self.assertRaisesRegex(ValueError, "Zmieniono"):
             read_bundle(zip_files(files), self.project, True)
+
+    def slot_files(self, holes):
+        with zipfile.ZipFile(io.BytesIO(self.source)) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+        manifest = json.loads(files["machining-project.json"])
+        manifest["schemaVersion"] = 3
+        name = "plated-slots.json"
+        files[name] = json.dumps({"sourceHash": manifest["sourceHash"],
+                                  "coordinateSpace": "gerber-mm",
+                                  "holes": holes}).encode()
+        manifest["stages"]["outline"]["slots"] = {
+            "file": name, "sha256": hashlib.sha256(files[name]).hexdigest()}
+        files["machining-project.json"] = json.dumps(manifest).encode()
+        return files
+
+    def test_slots_share_outline_datum_and_do_not_change_round_drills(self):
+        slot = {"id": "usb", "slotEnds": [[2, 5], [3.5, 5]], "diameterMm": 1}
+        files = self.slot_files([slot])
+        source = zip_files(files)
+        preview = {"bounds": [0, 0, 20, 20], "copper": [
+            [[(15, 3), (19.5, 3), (19.5, 7), (15, 7), (15, 3)]]]}
+        values = validate_flow({"operations": ["outline"],
+            "operationSettings": {"outline": outline_values("skin")},
+            "thicknessMm": 1, "confirmedSetup": True})
+        with tempfile.TemporaryDirectory() as directory:
+            library = PackageLibrary(Path(directory))
+            entry = library.import_package(package(source))["package"]
+            info = entry["files"][0]["machining"]
+            self.assertEqual(info["version"], 3)
+            self.assertEqual(info["stages"]["drilling"]["count"], 2)
+            self.assertEqual(info["stages"]["outline"]["platedSlots"], 1)
+            ops, programs = mechanical_programs(
+                source, {"matrix": [-1, 0, 0, 1, 20, 0]},
+                preview, values, 2, Path(directory))
+        self.assertEqual(ops[0]["platedSlots"], 1)
+        nc = programs["outline.nc"]
+        self.assertLess(nc.index("G0 X18.00000 Y5.00000"),
+                        nc.index("G1 X16.50000 Y5.00000"))
+        self.assertLess(nc.index("G1 X16.50000 Y5.00000"),
+                        nc.index("G0 X-0.50000 Y-0.50000"))
+        files["plated-slots.json"] += b" "
+        with self.assertRaisesRegex(ValueError, "Zmieniono"):
+            read_bundle(zip_files(files), self.project, True)
+
+    def test_invalid_or_ambiguous_slots_fail_closed(self):
+        slot = {"id": "usb", "slotEnds": [[2, 5], [3.5, 5]], "diameterMm": 1}
+        for holes in ([], [slot, slot], [{**slot, "diameterMm": float("nan")}],
+                      [{**slot, "slotEnds": [[1, 2], [1, 2]]}]):
+            with self.subTest(holes=holes), self.assertRaises(ValueError):
+                read_bundle(zip_files(self.slot_files(holes)), self.project, True)
+        files = self.slot_files([slot])
+        files["mounting-holes.json"] = b"{}"
+        with self.assertRaises(ValueError):
+            read_bundle(zip_files(files), self.project, True)
+        land = [[[(1, 4), (5, 4), (5, 6), (1, 6), (1, 4)]]]
+        path = (slot["slotEnds"], 1)
+        for paths, copper, tool, pins in (
+            ([path, path], land, 1, []), ([path], [], 1, []),
+            ([path], land, .9, []), ([path], land, 1, [((3, 5), .45)]),
+            ([([[2, 4.7], [3.5, 4.7]], 1)], land, 1, []),
+        ):
+            with self.subTest(paths=paths, tool=tool), self.assertRaises(ValueError):
+                plated_slot_paths(paths, [0, 0, 20, 20], copper, tool, pins)
 
     def test_mounting_rejects_slots_oversize_tool_or_copper_contact(self):
         bounds = [0, 0, 20, 20]

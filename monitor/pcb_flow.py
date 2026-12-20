@@ -13,6 +13,7 @@ import warnings
 import zipfile
 
 from monitor.jobs import parse_program
+from monitor.milling_time import milling_motion
 
 FLOW_LIMITS = {
     "thicknessMm": (.3, 3), "skinMm": (.15, .5),
@@ -215,6 +216,7 @@ def checked_program(lines, name):
     content = "\n".join([*lines, "M5", "M30"]) + "\n"
     parsed = parse_program(name, content)
     return content, {"file": name, "commands": len(parsed["lines"]),
+                     "millingMotion": milling_motion(parsed),
                      "boundsMm": parsed["bounds_mm"]}
 
 
@@ -374,7 +376,34 @@ def mounting_paths(holes, bounds, copper, diameter):
     return paths
 
 
-def outline_program(preview, settings, clearance, mounting=()):
+def plated_slot_paths(slots, bounds, copper, diameter, openings):
+    """Keep the entire slot and a solder land inside one copper island."""
+    from shapely.geometry import LineString, Point, Polygon, box
+    from shapely.ops import unary_union
+
+    board = box(*bounds)
+    metal = unary_union([Polygon(rings[0], rings[1:]) for rings in copper])
+    obstacles = [(Point(point), radius) for point, radius in openings]
+    paths = []
+    for ends, width in slots:
+        if abs(width - diameter) > .000001:
+            raise ValueError(f"Otwór podłużny wymaga frezu Ø{width:g} mm.")
+        axis = LineString(ends)
+        radius = width / 2
+        # The copper Gerber covers the whole land before drilling. A slot
+        # needs metal around its entire perimeter, unlike an NPTH pocket.
+        if (not board.contains(axis) or board.boundary.distance(axis) <= radius
+                or not metal.contains(axis)
+                or metal.boundary.distance(axis) < radius + .30):
+            raise ValueError("Otwór podłużny wychodzi poza pole lutownicze.")
+        if any(axis.distance(other) <= radius + gap for other, gap in obstacles):
+            raise ValueError("Otwory PCB nakładają się.")
+        obstacles.append((axis, radius))
+        paths.append(ends)
+    return paths
+
+
+def outline_program(preview, settings, clearance, mounting=(), slots=(), pins=()):
     """Offset by the actual end-mill radius; keep the selected retention."""
     settings = resolved_outline_settings(settings)
     operations = []
@@ -393,6 +422,11 @@ def outline_program(preview, settings, clearance, mounting=()):
     lines = startup(clearance, settings["millPower"])
     pockets = mounting_paths(mounting, preview["bounds"],
                              preview.get("copper", []), 2 * radius) if mounting else []
+    if slots:
+        openings = [(center, size[0] / 2) for center, size in mounting]
+        pockets.extend(plated_slot_paths(
+            slots, preview["bounds"], preview.get("copper", []), 2 * radius,
+            openings + list(pins)))
     pocket_depth = settings["thicknessMm"] + (settings["breakthroughMm"] or .1)
     if pockets and ("cuttingLengthMm" in settings and
                     pocket_depth > settings["cuttingLengthMm"]):
@@ -442,7 +476,8 @@ def outline_program(preview, settings, clearance, mounting=()):
                        **({"tabWidthMm": settings["tabWidthMm"]}
                           if settings["retention"] == "tabs" else {}),
                        "path": corners, "pockets": pockets,
-                       "mountingHoles": len(pockets), "zPreparation": "grid3"})
+                       "mountingHoles": len(mounting), "zPreparation": "grid3",
+                       **({"platedSlots": len(slots)} if slots else {})})
     return operations, contents
 
 
@@ -469,6 +504,8 @@ def mechanical_programs(data, transform, preview, settings, clearance,
                     if "machining-project.json" in archive.namelist():
                         manifest = json.loads(archive.read("machining-project.json"))
             mounting = []
+            slots = []
+            pins = []
             if manifest:
                 bundle = read_bundle(data, {"boardHash": manifest["sourceHash"],
                                            "side": manifest["side"]}, True)
@@ -476,7 +513,16 @@ def mechanical_programs(data, transform, preview, settings, clearance,
                 mounting = [((a * hole["x"] + b * hole["y"] + tx,
                               c * hole["x"] + d * hole["y"] + ty), hole["size"])
                             for hole in bundle["mounting"]]
-            records, programs = outline_program(preview, values, height, mounting)
+                if bundle["slots"]:
+                    def local(x, y):
+                        return a * x + b * y + tx, c * x + d * y + ty
+
+                    slots = [([local(*p) for p in hole["slotEnds"]],
+                              hole["diameterMm"]) for hole in bundle["slots"]]
+                    pins = [(local(h["x"], h["y"]), h["diameterMm"] / 2)
+                            for h in bundle["holes"]]
+            records, programs = outline_program(
+                preview, values, height, mounting, slots, pins)
         operations.extend(records)
         contents.update(programs)
     return operations, contents
