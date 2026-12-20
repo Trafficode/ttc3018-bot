@@ -1,10 +1,12 @@
-import {useEffect, useState} from 'preact/hooks';
-import {IconCheck, IconChevronDown, IconChevronRight, IconPlus} from '@tabler/icons-preact';
+import {useContext, useEffect, useState} from 'preact/hooks';
+import {IconArrowLeft, IconCheck, IconChevronDown, IconChevronRight, IconPencil, IconPlus} from '@tabler/icons-preact';
 import {ParkedPass, ProfileSettings, defaultProfile, formatPassSettings, grooveMm} from './Profiles.jsx';
 import {AppSelect} from './AppSelect.jsx';
 import {probeDistanceLimit,probeNumber,probeSettings} from './probe-settings.js';
 import {toolDiameter} from './service-geometry.js';
 import {formatMillingTime,millingSeconds} from './milling-time.js';
+import {ProfileDeleteButton,ProfileNavigation,ProfilePageRow} from './ProfileNavigation.jsx';
+import {FieldHelp,HelpNotes} from './FieldHelp.jsx';
 import './profile-test.css';
 
 const size = value => Number(value).toLocaleString('pl-PL',{maximumFractionDigits:2});
@@ -12,7 +14,7 @@ const activeStates = ['running','draining','paused','pausing','resuming'];
 const cycleLabels = {probing:'Pomiar Z',cutting:'Frezowanie wzoru',completed:'Test zakończony',failed:'Test przerwany błędem',stopped:'Test zatrzymany'};
 const overlapChoices = [25,50,75].map(value=>({value:String(value),label:`${value}%`}));
 
-function TestPreview({plan,map,origin}) {
+function TestPreview({plan,map,origin,compact=false}) {
   const scale=200/plan.height;
   const left=34;
   const top=28;
@@ -46,12 +48,12 @@ function TestPreview({plan,map,origin}) {
           {sample&&<text x={x(a)} y={y(b)+(row===1?-6:14)} text-anchor="middle">{`${sample.z>=0?'+':''}${sample.z.toFixed(3)}`}</text>}</g>;
       }))}
     </svg>
-    <div class="profile-test-legend">
+    {!compact&&<div class="profile-test-legend">
       <small><i class="copper-key" aria-hidden="true"/>Pasek miedzi</small>
       <small><i class="groove-key" aria-hidden="true"/>Rowek</small>
       {plan.outline&&<small><i class="outline-key" aria-hidden="true"/>Obrys testowy</small>}
       <small><i class="probe-key" aria-hidden="true"/>Punkt Z</small>
-    </div>
+    </div>}
   </figure>;
 }
 
@@ -197,7 +199,9 @@ function CalibrationForm({trial,profile,controller,locked,diameter,testSettings}
         </section>
       </div>
     </fieldset>
-    <p class="service-hint">Mierz na prostym odcinku z krokiem 0,01 mm. Drugi pomiar służy tylko do porównania.</p>
+    <HelpNotes id="calibration-measure-guide" label="Jak zmierzyć rowek">
+      <p class="service-hint">Mierz na prostym odcinku z krokiem 0,01 mm. Drugi pomiar służy tylko do porównania.</p>
+    </HelpNotes>
     {needsContinuity&&grooveValid&&<label class="profile-confirm-measurement"><input type="checkbox" checked={continuous} disabled={disabled}
       onChange={e=>{setContinuous(e.currentTarget.checked);setAttested(false);}}/>Oba tory utworzyły jeden ciągły rowek.</label>}
     {divergent&&<div class="profile-comparison-warning">
@@ -233,12 +237,62 @@ function ProfileMeasurements({trial,profile,controller,locked,diameter,testSetti
   </>;
 }
 
-export function ProfilePanel({controller,cnc,ask,operationSelector}) {
-  const limits=probeSettings(cnc);
+export function ProfilePanel({controller,cnc,ask}) {
+  const nav=useContext(ProfileNavigation);
+  const [editor,setEditor]=useState(null);
   const store=cnc.calibration_profiles;
   const selected=store?.selected||defaultProfile;
+  const profiles=store?.profiles||[defaultProfile];
+  const creating=editor?.id===null;
+  const profile=creating?defaultProfile:profiles.find(item=>item.id===editor?.id);
+  const locked=!controller.known.value||!!store?.error||controller.active.value||!!controller.pending.value||
+    (cnc.connected&&!controller.manualReady.value);
+
+  async function edit(item){
+    if(item&&item.id!==selected.id&&!await controller.send({action:'profile_select',profile_id:item.id}))return;
+    setEditor({id:item?.id??null});
+    nav?.open('vbit-edit',item?.name||'Nowy profil');
+    if(!item)nav?.open('geometry','Geometria');
+  }
+  function close(){
+    setEditor(null);
+    nav?.setDirty(false);
+    nav?.home();
+  }
+  useEffect(()=>{
+    if(editor&&!profile&&store&&!store.error)close();
+  },[editor,profile,store?.error]);
+  if(profile&&(!nav||nav.screen.id!=='isolation'))return <ProfileEditor
+    key={editor.id??'new'} controller={controller} cnc={cnc} ask={ask} profile={profile} creating={creating} onClose={close}/>;
+
+  const summary=profile=>[
+    `${size(profile.conditions.angle)}° · końcówka ${grooveMm(profile.conditions.tip)} mm`,
+    profile.draft?'Szkic':null,
+    profile.id===selected.id?'Wybrany':null,
+  ].filter(Boolean).join(' · ');
+  const error=store?.error||controller.profileError.value;
+  return <section class="process-profiles">
+    <div class="process-heading">{!nav&&<h2>Profile · Frez V</h2>}
+      <button id="profile-new" type="button" disabled={locked} onClick={()=>edit(null)}>
+        <IconPlus size={17} aria-hidden="true"/>Nowy profil
+      </button>
+    </div>
+    <div class={nav?'profile-row-group':'process-list'}>{profiles.map(item=>nav
+      ?<ProfilePageRow key={item.id} label={item.name} summary={summary(item)}
+        disabled={locked&&item.id!==selected.id} onClick={()=>edit(item)}/>
+      :<button type="button" key={item.id} disabled={locked&&item.id!==selected.id} onClick={()=>edit(item)}>
+        <span><strong>{item.name}</strong><small>{summary(item)}</small></span><IconPencil size={17} aria-hidden="true"/>
+      </button>)}</div>
+    {error&&<p role="alert">{error}</p>}
+  </section>;
+}
+
+function ProfileEditor({controller,cnc,ask,profile:selected,creating,onClose}) {
+  const nav=useContext(ProfileNavigation);
+  const limits=probeSettings(cnc);
+  const store=cnc.calibration_profiles;
   const service=cnc.calibration||{};
-  const [step,setStep]=useState(1),[creating,setCreating]=useState(false);
+  const [step,setStep]=useState(1);
   const [dirty,setDirty]=useState(false),[reset,setReset]=useState(0);
   const [passes,setPasses]=useState(1),[overlap,setOverlap]=useState(50);
   const [outlineEnabled,setOutlineEnabled]=useState(true);
@@ -255,18 +309,29 @@ export function ProfilePanel({controller,cnc,ask,operationSelector}) {
   const trial=(store?.trials||[]).findLast(row=>row.state==='completed'&&row.mode==='profile_test'&&row.profile?.id===selected.id&&row.profile?.fingerprint===selected.fingerprint&&row.geometry?.strip_widths);
   const observation=savedCalibration(selected);
   const completed=trial||(observation?.mode==='profile_test'?observation:null);
-  const applied=!!selected.model&&store?.calibration_applicable!==false;
+  const isSelected=selected.id===store?.selected?.id;
+  const applied=!!selected.model&&(!isSelected||store?.calibration_applicable!==false);
   const diameter=baseMatches&&!base.error?base.diameter:!Number.isFinite(selected.depth)?null:
     applied?selected.model.intercept_mm+selected.model.slope*selected.depth:
     toolDiameter(selected.conditions.tip,selected.conditions.angle,selected.depth);
-  const canProbe=controller.manualReady.value&&!locked&&!cnc.probe_settings?.error&&plan&&!plan.error&&cnc.probe_tested&&cnc.probe_triggered===false&&Array.isArray(cnc.position);
+  const canProbe=isSelected&&controller.manualReady.value&&!locked&&!cnc.probe_settings?.error&&plan&&!plan.error&&cnc.probe_triggered===false&&Array.isArray(cnc.position);
   useEffect(()=>{
-    if(step===2&&!cycleActive&&cycle?.phase==='completed'&&trial&&!settingsPinned)setStep(3);
+    if(!cycleActive&&cycle?.phase==='completed'&&trial&&!settingsPinned){
+      if(nav?.screen.id==='test')nav.open('calibration','Kalibracja');
+      else if(!nav&&step===2)setStep(3);
+    }
   },[cycleActive,cycle?.phase,trial?.trial_id]);
   useEffect(()=>{setPasses(1);setOverlap(50);setOutlineEnabled(true);},[selected.id]);
-  function cancel(){setCreating(false);setDirty(false);setReset(value=>value+1);setStep(1);}
+  useEffect(()=>{
+    nav?.setDirty(creating||dirty);
+    return ()=>nav?.setDirty(false);
+  },[nav?.setDirty,creating,dirty]);
+  function cancel(){
+    if(creating){onClose();return;}
+    setDirty(false);setReset(value=>value+1);setStep(1);nav?.home(2);
+  }
   function choose(next){setStep(step===next?0:next);}
-  const waitReason=cnc.probe_settings?.error?'Zapisz poprawne ustawienia sondowania przed testem.':!cnc.connected?'Połącz CNC przy stanowisku.':!cnc.probe_tested?'Sprawdź styk sondy i odsuń frez od miedzi.':cnc.probe_triggered!==false?'Przed testem sonda musi być rozwarta.':!controller.manualReady.value?'Test wymaga aktualnej pozycji i bezczynnej frezarki.':'';
+  const waitReason=!isSelected?'Otwórz ponownie ten profil z listy przed testem.':cnc.probe_settings?.error?'Zapisz poprawne ustawienia sondowania przed testem.':!cnc.connected?'Połącz CNC przy stanowisku.':cnc.probe_triggered!==false?'Przed testem sonda musi być rozwarta.':!controller.manualReady.value?'Test wymaga aktualnej pozycji i bezczynnej frezarki.':'';
   const activePlan=cycleActive&&service.settings?.passes===2?base?.variants?.[String(service.settings.overlap_percent)]:cycleActive?base:plan;
   const showOutline=cycleActive?service.settings?.outline_enabled!==false:outlineEnabled;
   const probePlan=activePlan&&!showOutline?{...activePlan,outline:null}:activePlan;
@@ -281,24 +346,36 @@ export function ProfilePanel({controller,cnc,ask,operationSelector}) {
   const calibrationSummary=creating?'Nowy profil':!store?.selected||store.error?'Brak odczytu':
     Number.isFinite(diameter)?`${grooveMm(diameter)} mm · ${applied?'zapisana kalibracja':'geometria frezu'}`:
     'Ustaw głębokość profilu';
-  return <section class="service-panel profile-panel profile-workflow">
-    <header class="profile-workflow-heading"><h2>Profile</h2>{operationSelector}</header>
-    <div class="profile-picker">
-      <AppSelect id="profile-choice" label="Profil frezu V" value={creating?'':selected.id} placeholder={creating?'Nowy profil':'Wybierz profil'} disabled={locked||dirty||creating}
-        onChange={async id=>{if(await controller.send({action:'profile_select',profile_id:id}))cancel();}}
-        options={(store?.profiles||[defaultProfile]).map(profile=>({value:profile.id,label:`${profile.name}${profile.draft?' · szkic':''}`}))}/>
-      <button id="profile-new" class="profile-create" type="button" disabled={locked||creating||dirty} onClick={()=>{setCreating(true);setStep(1);}}><IconPlus size={19} aria-hidden="true"/>Nowy profil</button>
-    </div>
-    <ProfileStep number={1} title="Ustawienia" open={settingsPinned||(!cycleActive&&step===1)} disabled={cycleActive||settingsPinned} onToggle={()=>choose(1)}
-      summary={creating?'Nowy profil · wprowadzanie danych':dirty?'Niezapisane zmiany':`Zapisane · ${selected.name}`}>
-      <ProfileSettings key={`${selected.fingerprint}-${creating}-${reset}`} controller={controller} profile={selected} creating={creating}
-        locked={locked} ask={ask} onDirty={setDirty} onCancel={cancel} onSaved={()=>{cancel();setStep(2);}}/>
-    </ProfileStep>
-    <ProfileStep number={2} title="Test" open={cycleActive||step===2} disabled={creating||dirty||cycleActive} onToggle={()=>choose(2)}
-      summary={testSummary}>
-      <p class="profile-test-lead"><strong>Zero Z → mapa 3 × 3 → frezowanie</strong><span>Bieżące X/Y to zero testu</span></p>
+  const calibrationStatus=creating?'Po zapisaniu profilu':!store?.selected||store.error?'Brak odczytu':
+    !Number.isFinite(diameter)?'Ustaw głębokość profilu':`Rowek ${grooveMm(diameter)} mm${applied?'':' · z geometrii'}`;
+  const deleteButton=!creating&&selected.id!=='default'&&<ProfileDeleteButton disabled={locked||dirty}
+    onClick={()=>ask('profile_delete',{profile_id:selected.id,profile_fingerprint:selected.fingerprint,name:selected.name})}/>;
+  const settings=<ProfileSettings key={`${selected.fingerprint}-${creating}-${reset}`} controller={controller} profile={selected} creating={creating}
+    locked={locked} deleteButton={deleteButton} onDirty={setDirty} onCancel={cancel} onSaved={()=>{cancel();setStep(2);}}
+    testSummary={(!completed&&!cycleActive&&!interrupted)?'Nie wykonano':testSummary}
+    calibrationSummary={calibrationStatus} cycleActive={cycleActive}/>;
+  const testEstimate=probePlan&&!probePlan.error&&<div class="profile-test-estimate">
+    {millingTime&&<small><strong>Szacowany czas frezowania: {millingTime}</strong> · bez sondowania Z i oczekiwania</small>}
+    <strong>Rowek: {grooveMm(probePlan.diameter)} mm{probePlan.passes===2?` → ok. ${grooveMm(probePlan.total_mm)} mm`:''}</strong>
+    <small>{probePlan.diameter_source==='calibrated'?'Z modelu kalibracji':'Z geometrii frezu'} · głębokość {size(probePlan.settings.depth)} mm</small>
+    {probePlan.cut_passes?.map((row,index)=><small key={index}>Ścieżki {index+1} · {formatPassSettings(row)}</small>)}
+    <small>Wejście Z {size(probePlan.settings.plunge)} mm/min</small>
+    {probePlan.outline&&probePlan.outline_passes?.map((row,index)=><small key={index}>Obrys {index+1} · {formatPassSettings(row)}</small>)}
+    <small>Przejazd nad materiałem {size(limits.xy_feed_mm_min)} mm/min · prześwit {probeNumber(limits.travel_clearance_mm)} mm</small>
+    {probePlan.passes===2&&<small>Odstęp torów: {grooveMm(probePlan.step_mm)} mm. Drugi tor na zewnątrz.</small>}
+  </div>;
+  const testInstructions=<p class="service-hint">Ustaw frez nad świeżą miedzią. Szukanie zera Z do {probeNumber(limits.max_descent_mm)} mm. Sondowanie punktu siatki do {probeNumber(probeDistanceLimit(cnc,1.4))} mm. Poprowadź przewód sondy poza polem ruchu. Zero X/Y projektu pozostaje zachowane.</p>;
+  const testLead=<p class="profile-test-lead"><strong>Zero Z → mapa 3 × 3 → frezowanie</strong><span>Bieżące X/Y to zero testu</span></p>;
+  const test=<div class={nav?'profile-test-mobile':undefined}>
+      {nav?<div class="profile-test-summary">
+        <strong>Pole testu 5 × 5 mm</strong>
+        <FieldHelp id="profile-test-guide" label="Przebieg i parametry testu">
+          {testLead}{testEstimate}{testInstructions}
+          <p>Na podglądzie miedź jest pomarańczowa, a jasne punkty oznaczają miejsca pomiaru Z.</p>
+        </FieldHelp>
+      </div>:testLead}
       <div class="profile-test-grid">
-        {probePlan&&!probePlan.error?<TestPreview plan={probePlan} map={cycleActive?map:null} origin={service.origin}/>:<p class="field-error" role="status">{probePlan?.error||'Oczekiwanie na plan testu.'}</p>}
+        {probePlan&&!probePlan.error?<TestPreview plan={probePlan} map={cycleActive?map:null} origin={service.origin} compact={!!nav}/>:<p class="field-error" role="status">{probePlan?.error||'Oczekiwanie na plan testu.'}</p>}
         <div class="profile-test-controls">
           <div class="profile-test-options">
             <fieldset class="profile-fieldset"><legend>Tory XY</legend><div class="profile-pass-buttons">{[1,2].map(value=><button key={value} type="button" aria-pressed={passes===value} disabled={busy} onClick={()=>setPasses(value)}>{value}</button>)}</div></fieldset>
@@ -308,17 +385,7 @@ export function ProfilePanel({controller,cnc,ask,operationSelector}) {
             <input id="profile-test-outline" type="checkbox" checked={showOutline} disabled={busy}
               onChange={event=>setOutlineEnabled(event.currentTarget.checked)}/>Frezuj obrys
           </label>
-          {probePlan&&!probePlan.error&&<div class="profile-test-estimate">
-            {millingTime&&<small><strong>Szacowany czas frezowania: {millingTime}</strong> · bez sondowania Z i oczekiwania</small>}
-            <strong>Rowek: {grooveMm(probePlan.diameter)} mm{probePlan.passes===2?` → ok. ${grooveMm(probePlan.total_mm)} mm`:''}</strong>
-            <small>{probePlan.diameter_source==='calibrated'?'Z modelu kalibracji':'Z geometrii frezu'} · głębokość {size(probePlan.settings.depth)} mm</small>
-            {probePlan.cut_passes?.map((row,index)=><small key={index}>Ścieżki {index+1} · {formatPassSettings(row)}</small>)}
-            <small>Wejście Z {size(probePlan.settings.plunge)} mm/min</small>
-            {probePlan.outline&&probePlan.outline_passes?.map((row,index)=><small key={index}>Obrys {index+1} · {formatPassSettings(row)}</small>)}
-            <small>Przejazd nad materiałem {size(limits.xy_feed_mm_min)} mm/min · prześwit {probeNumber(limits.travel_clearance_mm)} mm</small>
-            {probePlan.settings.corner_feed!=null&&probePlan.settings.corner_feed<probePlan.settings.feed&&
-              <small>Posuw na zakrętach {size(probePlan.settings.corner_feed)} mm/min · {size(probePlan.corner_zone_mm)} mm przed i za zakrętem</small>}
-            {probePlan.passes===2&&<small>Odstęp torów: {grooveMm(probePlan.step_mm)} mm. Drugi tor na zewnątrz.</small>}</div>}
+          {!nav&&testEstimate}
           {cycle&&<p role="status">{cycleLabels[cycle.phase]}{cycle.phase==='probing'?` · ${map?.samples?.length||0}/9 punktów`:''}</p>}
           {cycle?.error&&<p class="field-error" role="alert">{cycle.error}</p>}
           {!busy&&waitReason&&<p class="service-hint" role="status">{waitReason}</p>}
@@ -333,9 +400,9 @@ export function ProfilePanel({controller,cnc,ask,operationSelector}) {
           </div>
         </div>
       </div>
-      <p class="service-hint">Ustaw frez nad świeżą miedzią. Szukanie zera Z do {probeNumber(limits.max_descent_mm)} mm. Sondowanie punktu siatki do {probeNumber(probeDistanceLimit(cnc,1.4))} mm. Poprowadź przewód sondy poza polem ruchu. Zero X/Y projektu pozostaje zachowane.</p>
-    </ProfileStep>
-    <ProfileStep number={3} title="Kalibracja" open={step===3} onToggle={()=>choose(3)} summary={calibrationSummary}>
+      {!nav&&testInstructions}
+  </div>;
+  const calibration=<>
       {creating?<p class="service-hint">Zapisz ustawienia nowego profilu, aby dodać pomiar.</p>:
         !store?.selected||store.error?<p class="service-hint">{store?.error||'Oczekiwanie na dane profilu.'}</p>:<>
           {!controller.known.value&&<p class="service-hint">Ostatni odczyt. Panel jest niedostępny.</p>}
@@ -350,6 +417,26 @@ export function ProfilePanel({controller,cnc,ask,operationSelector}) {
               locked={locked||dirty} diameter={diameter} testSettings={matches?service.settings:null}/>
           </>}
         </>}
+  </>;
+  if(nav)return <section class="profile-workflow profile-screen-content">
+    {settings}
+    {nav.screen.id==='test'&&test}
+    {nav.screen.id==='calibration'&&calibration}
+  </section>;
+  return <section class="service-panel profile-panel profile-workflow">
+    <header class="profile-workflow-heading">
+      <h2>{creating?'Nowy profil':selected.name}</h2>
+      <div class="profile-editor-actions">
+        {deleteButton}
+        <button type="button" disabled={dirty} onClick={onClose}><IconArrowLeft size={17} aria-hidden="true"/>Lista profili</button>
+      </div>
+    </header>
+    <ProfileStep number={1} title="Ustawienia" open={settingsPinned||(!cycleActive&&step===1)} disabled={cycleActive||settingsPinned} onToggle={()=>choose(1)}
+      summary={creating?'Nowy profil · wprowadzanie danych':dirty?'Niezapisane zmiany':`Zapisane · ${selected.name}`}>
+      {settings}
     </ProfileStep>
+    <ProfileStep number={2} title="Test" open={cycleActive||step===2} disabled={creating||dirty||cycleActive} onToggle={()=>choose(2)}
+      summary={testSummary}>{test}</ProfileStep>
+    <ProfileStep number={3} title="Kalibracja" open={step===3} onToggle={()=>choose(3)} summary={calibrationSummary}>{calibration}</ProfileStep>
   </section>;
 }

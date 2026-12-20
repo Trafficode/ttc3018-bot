@@ -27,11 +27,11 @@ can be acknowledged without sending a command or claiming zero has been verified
 Every new stop is presented again. Unknown/stale positions are displayed as dashes.
 Idle is labelled as idle rather than proof of readiness for machining.
 
-The owner controller lives for the whole page session. Switching tabs, opening
-details and changing the spindle preset do not create another sender, reset the
-heartbeat lease or execute a command. A newly opened observer has no lease and
-cannot keep a job running through ordinary status polling. Reloading an active
-owner page loses its in-memory lease; wait until the job ends before refreshing.
+The RPi owns the selected project, machining stage, manual presets and running
+operation. Each operator panel opens the same session. The RPi runs an accepted
+operation after every panel closes. Tabs,
+scroll position and unsubmitted confirmations are local to each device. The
+service checks the command revision to reject a duplicate or outdated action.
 
 Confirmation dialogs snapshot job identity and work position, then fetch current
 status before dispatch. Cancel/Escape sends nothing. Pause, Stop, jog cancellation
@@ -66,6 +66,11 @@ the scrolling content. Ready-to-mill primary controls fit without scrolling at
 1440x900, 390x844 and 360x740. Expanded maps/settings can scroll independently.
 Mobile has four horizontal tools and camera closed by default. Full
 camera frames are contained instead of cropped; letterboxing can appear.
+Pull down from the mobile header to refresh station data. If a newer panel is
+available, this gesture reloads the frontend and fetches its versioned assets.
+Settings and project geometry have their own scrolling content.
+Mobile dialogs overlay the bottom navigation and leave space above the
+phone's bottom safe area for their controls.
 
 Camera Maximize opens even from the collapsed state. On phones it allocates half
 the viewport height to the camera panel; on desktop it also widens the preview

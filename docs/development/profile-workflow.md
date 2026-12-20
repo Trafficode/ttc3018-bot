@@ -1,6 +1,13 @@
 # V-bit profile workflow
 
-The Profiles panel shows Settings, Test and Calibration in one accordion.
+Choose a V-bit profile from the list to open its settings, test and calibration.
+The list also provides an entry point for creating a profile. The editor keeps
+previously saved shallow outlines compatible. The separate outline tab holds
+profiles for cutting a board out of the stock.
+Saved V-bit, drill and outline profiles can be deleted from the top of their
+editor after confirmation. The built-in Default V-bit profile stays available.
+Deleting a shared legacy recipe removes it from both mechanical profile lists.
+Rebuild any prepared CAM that depends on a deleted profile.
 Settings can persist a draft without observations. A draft can run profile
 tests, but it cannot generate production CAM. Changing cutting conditions
 returns the profile to draft and leaves its previous revision in history.
@@ -20,28 +27,40 @@ cutting, but do not directly change the coordinates of the paths. A stale
 profile revision is rejected before probing. The test preview identifies the
 source of the width estimate and shows the active cutting settings.
 
-Settings can specify a slower corner feed for the profile test. It applies
-along the path for 0.5 mm before and after each turn on both passes. Short edges
-covered by both zones use the slower feed throughout. An empty setting uses
-the XY feed throughout. Editing this setting keeps the previous calibration
-model and measurements. Production toolpaths continue to use the XY feed.
+Each isolation depth pass can specify its own corner feed and approach distance
+for the profile test and production isolation. The distance defaults to 0.5 mm and can
+be set from 0.05 to 5 mm. The lower feed applies on the approach to a sharp
+corner, and on the approach to a smooth arc and through its full length. The
+normal feed resumes after the corner or arc unless the next approach already
+starts there. Straight vertices do not trigger a slowdown. The CAM recognises
+arcs from consecutive curved chords, without a maximum radius cutoff.
+Saved profiles with shared settings still use them for passes without an
+override, capped by each pass's XY feed. An empty corner feed uses that pass's
+normal feed throughout. All passes retain the same XY path and subdivision.
+Shallow V-bit outline and mechanical stages keep their own feeds. Editing the
+corner settings retains the measured model and observations but clears the
+groove confirmation if the effective settings change. Regenerate CAM for the
+updated profile. GRBL still controls the physical acceleration.
 
-Each V-bit isolation or shallow-outline pass has a Motion settings section.
+The V-bit profile has one **Dynamika ruchu** section for its isolation and
+shallow-outline passes.
 Choose a shared acceleration and braking rate for X, Y and Z from 1 to 10
 mm/s² in steps of 1, and a GRBL junction deviation from 0.001 to 0.010 mm in
 steps of 0.001. Either field can inherit the controller value from before the
 job. These options apply to profile test cuts and validated CAM using the
-matching saved profile revision.
+matching saved profile revision. Existing profiles with matching values
+across passes can use those values in SD mode. If an old profile has
+different values, select shared values in the profile editor before using SD.
 
 The editor estimates junction speed and braking distance for a 90° turn from
 X to Y after a straight long enough to reach the selected XY feed. Short
 segments and other angles produce different results. Inherited values use the
 controller's readback when available. With no readback, the editor labels
-reference inputs of 10 mm/s² and 0.010 mm for any missing setting. The profile
-test's separate corner feed can lower the approach speed on the actual coupon.
+reference inputs of 10 mm/s² and 0.010 mm for any missing setting. The configured
+corner feed can lower the approach speed on the actual cut.
 
-The job drains the motion queue and checks Idle before writing settings. If a
-pass includes an operator stop, the change follows the operator's pass start.
+The job drains the motion queue and checks Idle before writing settings.
+For a native SD file, it applies the shared settings before starting the file.
 The panel verifies the settings by readback and restores the original values
 before marking the job complete. After an interrupted write or lost link, it
 restores the saved original values on the next verified Idle connection.

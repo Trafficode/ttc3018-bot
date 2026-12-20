@@ -1,4 +1,4 @@
-// Service state/leases use simulated HTTP only, with no physical CNC access.
+// Service state use simulated HTTP only, with no physical CNC access.
 const assert = require('node:assert/strict');
 
 (async () => {
@@ -19,11 +19,11 @@ const assert = require('node:assert/strict');
       posts.push(payload);
       if (payload.action === 'service_prepare') {
         state.cnc.z_probe = {kind: 'calibration', state: 'xy_wait', active: true, completed: 2, total: 5};
-        return {ok: true, json: async () => ({probe_lease: 'probe-only'})};
+        return {ok: true, json: async () => ({})};
       }
       if (payload.action === 'service_cut') {
         state.cnc.calibration.job = {id: 'trial', state: 'running'};
-        return {ok: true, json: async () => ({lease:'trial-owner'})};
+        return {ok: true, json: async () => ({})};
       }
       return {ok: true, json: async () => ({})};
     }
@@ -51,12 +51,12 @@ const assert = require('node:assert/strict');
   assert.equal(controller.manualReady.value, false);
   controller.start();
   await new Promise(resolve => setImmediate(resolve));
-  assert(posts.some(v => v.action === 'job_heartbeat' && v.lease === 'trial-owner'), 'service lease must survive status refresh while production file is only ready');
+  assert.deepEqual(posts.map(v => v.action), ['service_prepare','service_cut']);
   const beforeObserver = posts.length;
   const observer = createController(fetcher, clock);
   observer.start();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(posts.length, beforeObserver, 'an observer must not renew another service session');
+  assert.equal(posts.length, beforeObserver, 'opening a panel only reads the service session');
   observer.stop();
   await controller.send({action:'job_stop'}, true);
   assert.equal(posts.at(-1).action, 'job_stop');
@@ -65,5 +65,5 @@ const assert = require('node:assert/strict');
   assert.equal(controller.job.value.id, 'production');
   assert.equal(controller.manualReady.value, true);
   controller.stop();
-  console.log('Service UI: passive polling, five-point progress, no auto-cut, stale-session guard, owner heartbeat, exclusive trial and global Stop: PASS');
+  console.log('Service UI: passive polling, five-point progress, no auto-cut, stale-session guard, exclusive trial and global Stop: PASS');
 })().catch(error => {console.error(error); process.exitCode = 1;});

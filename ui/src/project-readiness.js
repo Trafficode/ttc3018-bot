@@ -1,7 +1,8 @@
 // One source for disabled buttons and the reasons shown beside them.
 export function projectReadiness({cnc={},known,pending,active,busy,xyReady,bounds,
   thickness,profile,profileError,capability,done,blocked,geometryError,
-  reviewRequired,reviewAccepted,previewMatches,stageId,referenceDistance,referenceFeed}) {
+  reviewRequired,reviewAccepted,previewMatches,previewError,stageId,referenceDistance,referenceFeed,
+  toolReference,mountingRequired}) {
   const base=[];
   const add=(list,id,text)=>list.push({id,text});
   if(!known)add(base,'connection','Brak aktualnego połączenia z panelem. Poczekaj na odczyt.');
@@ -11,10 +12,10 @@ export function projectReadiness({cnc={},known,pending,active,busy,xyReady,bound
     if(active)add(base,'machine','Trwa program lub pomiar. Poczekaj na zakończenie albo użyj Stop.');
     else if(cnc.state!=='Idle')add(base,'machine',`CNC nie jest bezczynne: ${cnc.state||'stan nieznany'}. Sprawdź sterownik przed kolejną próbą.`);
     if(!Array.isArray(cnc.position)||cnc.position.length!==3||!cnc.position.every(Number.isFinite))add(base,'position','Brak kompletnych współrzędnych X/Y/Z. Poczekaj na odczyt.');
-    if(!cnc.probe_tested)add(base,'probe-test','Powtórz test sondy: potwierdź STYK przy zamkniętym obwodzie, potem BRAK STYKU po rozwarciu. Test jest wymagany po ponownym połączeniu.');
     if(cnc.probe_triggered===true)add(base,'probe-contact','Sonda nadal pokazuje STYK. Odsuń frez lub rozewrzyj obwód przed szukaniem powierzchni.');
     else if(cnc.probe_triggered!==false)add(base,'probe-reading','Brak odczytu wejścia sondy. Poczekaj na STYK/BRAK STYKU.');
   }
+  if(cnc.transport==='wifi'&&cnc.project_history_error)add(base,'history',cnc.project_history_error);
   if(pending)add(base,'pending','Trwa potwierdzanie poprzedniego polecenia.');
   if(cnc.probe_settings?.error)add(base,'probe-settings','Zapisz poprawne ustawienia sondowania przed pomiarem.');
   if(busy)add(base,'busy','Trwa przygotowanie projektu lub zapis X/Y.');
@@ -24,15 +25,69 @@ export function projectReadiness({cnc={},known,pending,active,busy,xyReady,bound
   if(!Number.isFinite(Number(referenceFeed))||Number(referenceFeed)<10||Number(referenceFeed)>60)add(base,'feed','Prędkość sondowania musi wynosić 10–60 mm/min.');
   if(stageId==='outline'&&!profile)add(base,'frame','Wybierz profil frezu obrysu, aby wyznaczyć ramę pomiaru.');
   const execute=[...base];
+  if(toolReference&&Array.isArray(cnc.position)&&cnc.position.slice(0,2).some((value,index)=>Math.abs(value-toolReference[index])>.01))
+    add(execute,'tool-reference','Wróć nad zapamiętany punkt wymiany narzędzia. X/Y musi się zgadzać przed pomiarem Z.');
   if(String(thickness).trim()===''||!Number.isFinite(Number(thickness))||Number(thickness)<.3||Number(thickness)>3)add(execute,'stock','Podaj grubość laminatu: 0,3–3 mm.');
   if(!profile)add(execute,'tool','Wybierz przygotowany profil narzędzia dla tego etapu.');
   if(profileError)add(execute,'profile',profileError);
+  else if(mountingRequired)add(execute,'mounting','Potwierdź mocowanie do cięcia na wylot.');
   if(!capability?.available)add(execute,'capability',capability?.reason||'Brak danych potrzebnych do wykonania tego etapu.');
   if(done)add(execute,'done','Ten etap został już wykonany. Wybierz kolejny etap lub nową płytkę.');
   if(blocked)add(execute,'geometry',geometryError||'Przejazdy nie przeszły sprawdzenia geometrii. Przygotuj podgląd i sprawdź wskazane miejsca.');
-  if(reviewRequired&&!previewMatches)add(execute,'preview','Trwa wczytywanie podglądu zwężenia padów. Poczekaj na czerwone obszary.');
+  if(reviewRequired&&!previewMatches)add(execute,previewError?'preview-retry':'preview',
+    previewError?'Nie udało się odczytać podglądu zwężenia padów. Wczytaj podgląd ponownie.':'Trwa wczytywanie podglądu zwężenia padów. Poczekaj na czerwone obszary.');
   else if(reviewRequired&&!reviewAccepted)add(execute,'consent','Sprawdź czerwone obszary i zaznacz akceptację zwężenia padów i ścieżek.');
   return {measure:base,execute};
+}
+
+export function sdStartReadiness(cnc,pending) {
+  if(!cnc.connected||cnc.transport!=='wifi')return [{id:'sd-reconnecting',text:'Poczekaj na połączenie ze sterownikiem przez Wi-Fi.'}];
+  if(!cnc.fresh)return [{id:'connection',text:'Poczekaj na aktualny stan CNC.'}];
+  if(pending)return [{id:'pending',text:'Trwa potwierdzanie poprzedniego polecenia.'}];
+  if(cnc.state!=='Idle')return [{id:'machine',text:`Sterownik musi zgłosić bezczynność. Bieżący stan: ${cnc.state||'nieznany'}.`}];
+  return [];
+}
+
+const instructions={
+  xy:['Ustaw zero X/Y','xy'],
+  stock:['Podaj grubość PCB','stock'],
+  tool:['Wybierz profil narzędzia','tool'],
+  frame:['Wybierz profil narzędzia','tool'],
+  profile:['Sprawdź profil narzędzia','tool'],
+  'sd-outline':['Wybierz profil bez obrysu V','tool'],
+  'sd-wifi':['Połącz przez Wi-Fi','connect'],
+  consent:['Sprawdź i zaakceptuj pady','pads'],
+  mounting:['Potwierdź mocowanie','mounting'],
+  geometry:['Sprawdź geometrię','geometry'],
+  'preview-retry':['Wczytaj podgląd ponownie','geometry'],
+  'probe-contact':['Sprawdź styk sondy','probe'],
+  'tool-reference':['Sprawdź punkt wymiany','tool-reference'],
+  'probe-settings':['Sprawdź ustawienia sondowania','settings'],
+  distance:['Sprawdź ustawienia sondowania','settings'],
+  feed:['Sprawdź ustawienia sondowania','settings'],
+  capability:['Sprawdź dane projektu','geometry'],
+  history:['Sprawdź zapis postępu'],
+};
+
+// Keep one visible step when two conditions refer to the same control.
+export function projectReadinessItems(reasons,measurement,{cnc,known,active,sourceError,sdStart=false}) {
+  const steps=new Map();
+  for(const {id,text} of reasons){
+    let instruction=instructions[id];
+    if(id==='connection'&&known&&!cnc.connected&&!sdStart)instruction=['Połącz CNC','connect'];
+    if(id==='machine'&&!active&&cnc.state!=='Idle')instruction=['Sprawdź stan CNC','machine'];
+    if(id==='bounds'&&sourceError)instruction=['Sprawdź podgląd płytki','geometry'];
+    if(id==='sd-wifi'&&(!known||!cnc.connected)&&!steps.has('connect'))continue;
+    const [label,target]=instruction||[];
+    const key=target||id;
+    if(!steps.has(key))steps.set(key,{key,label,target,reasons:[],blocksMeasurement:false});
+    const step=steps.get(key);
+    if(instruction===instructions['sd-wifi'])step.label=label;
+    const reason=id==='bounds'&&sourceError?`Nie udało się odczytać podglądu PCB. ${sourceError}`:text;
+    if(!step.reasons.includes(reason))step.reasons.push(reason);
+    if(measurement.some(reason=>reason.id===id))step.blocksMeasurement=true;
+  }
+  return [...steps.values()].sort((a,b)=>Number(!!b.label)-Number(!!a.label));
 }
 
 export function firstProbePlan(cnc,distance,feed) {

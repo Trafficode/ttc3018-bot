@@ -6,15 +6,7 @@
 .compact .profile-panel.profile-workflow{display:flex;flex-direction:column;gap:9px;margin:0;max-width:none;min-width:0}
 .profile-workflow-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 20px}
 .compact .tool-scroll .profile-workflow-heading h2{margin:0}
-.compact .profile-workflow-heading .app-select,.compact .profile-picker .app-select{display:flex;align-items:center;gap:10px;margin:0}
 .compact .profile-workflow .app-select>label{margin:0;font-size:12px}
-.profile-workflow-heading .app-select>button{min-width:170px}
-.profile-picker{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px;margin-bottom:3px}
-.profile-picker>.app-select{flex:0 1 330px;min-width:0}
-.profile-picker>.app-select>button{flex:1;min-width:0}
-.profile-picker>.app-select>label{flex:none;font-weight:650;color:var(--ink)}
-.compact .profile-picker .profile-create:not(:disabled){border-color:#a96300;color:#864900;background:#fff7e9;font-weight:650}
-.compact .profile-picker .profile-create:hover:not(:disabled){background:#f9e9cd}
 .profile-step{border:1px solid var(--border);border-radius:5px;min-width:0}
 .profile-step>h3{margin:0}
 .compact .profile-step>h3>button{width:100%;display:grid;grid-template-columns:18px 24px auto minmax(0,1fr);gap:8px;align-items:center;text-align:left;min-height:38px;border:0;padding:7px 12px;font-size:14px;font-weight:700}
@@ -28,43 +20,76 @@
 .compact .profile-name-field{max-width:540px;width:100%;display:grid;grid-template-columns:auto minmax(80px,1fr);align-items:center;gap:10px}
 .profile-fieldset>legend,.profile-test-options .app-select>label{font-size:13px;font-weight:650;color:var(--ink);margin-bottom:5px}
 .profile-tool-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 16px}
-.profile-pass-list{display:grid;gap:6px;margin-bottom:8px;min-width:0}
-.profile-pass-list>small{color:var(--muted)}
-.profile-pass-row{display:grid;grid-template-columns:6em repeat(3,minmax(0,1fr)) 36px;align-items:end;gap:8px 12px;padding:6px 0;border-top:1px solid var(--border)}
-.profile-pass-row>strong{align-self:center;font-size:12px}
-.profile-pass-row>.app-select{margin:0;min-width:0}
-.profile-pass-row .profile-pass-remove{width:36px;min-height:33px;padding:0;color:var(--red)}
-.profile-pass-row .profile-pass-wait{grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:12px}
-.profile-pass-motion{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:8px 12px;min-width:0;margin:0;padding:4px 8px 8px;border:1px solid var(--border);border-radius:8px}
-.profile-pass-motion legend{font-size:12px;padding:0 4px}
+.profile-pass-list{display:grid;gap:7px;min-width:0}
+.profile-pass-overview{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0 12px}
+.profile-pass-overview small{color:var(--muted)}
+.profile-pass-overview strong{color:var(--ink)}
+.profile-pass-card{min-width:0;border:1px solid var(--border);border-radius:7px;background:var(--surface,#fff)}
+.profile-pass-card.is-open{border-color:#bb8a4d}
+.profile-pass-header{display:flex;align-items:center;gap:4px;padding-right:6px}
+.profile-pass-card.is-open .profile-pass-header{background:#fff0d8;border-radius:6px 6px 0 0}
+.compact .profile-pass-header .profile-pass-toggle{display:flex;flex:1;align-items:center;justify-content:flex-start;gap:8px;min-width:0;min-height:40px;padding:6px 10px;border:0;background:transparent;text-align:left}
+.compact .profile-pass-toggle:hover{background:#f8eedf}
+.profile-pass-toggle svg{flex:none;color:#925400}
+.profile-pass-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
+.profile-pass-title{font-size:13px;font-weight:700;white-space:nowrap}
+.profile-pass-values{display:flex;flex-wrap:wrap;gap:2px 12px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.profile-pass-values>span:first-child{color:var(--ink)}
+.profile-pass-invalid{color:var(--red)}
+.compact .profile-pass-header .profile-pass-remove{flex:none;width:34px;min-height:34px;padding:0;color:var(--red);background:transparent}
+.profile-pass-body:not([hidden]){display:grid;gap:6px;padding:8px 10px 6px;border-top:1px solid var(--border)}
+.profile-pass-fields,.profile-pass-motion-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));align-items:start;gap:8px 10px;min-width:0}
+.profile-pass-motion-fields{grid-template-columns:repeat(2,minmax(0,1fr));padding-top:4px}
+.profile-pass-motion-fields>.app-select{display:grid;gap:5px}
+.profile-pass-motion-fields>.app-select>label{display:flex;align-items:center;min-height:22px}
+.profile-pass-fields .app-select,.profile-pass-motion-fields .app-select{min-width:0;margin:0}
+.compact .profile-pass-fields .field-caption{min-height:22px}
+.profile-pass-fields>.app-select{display:grid;gap:5px}
+.compact .profile-pass-fields>.app-select>label{display:flex;align-items:center;min-height:22px}
+.profile-pass-wait{display:flex;align-items:center;gap:7px;width:fit-content;min-height:25px;font-size:12px}
+.profile-pass-motion{border-top:1px solid var(--border);padding-top:2px}
+.profile-pass-motion>summary{width:fit-content;cursor:pointer;padding:5px 0;font-size:12px;font-weight:650}
 .profile-pass-motion .app-select{min-width:0;margin:0}
 .profile-motion-estimate{grid-column:1/-1;display:grid;gap:4px;padding-top:6px;border-top:1px solid var(--border)}
 .profile-motion-estimate small{color:var(--muted)}
 .profile-motion-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:4px 12px;font-size:12px}
 .profile-motion-results span{display:flex;flex-wrap:wrap;gap:2px 6px}
 .profile-motion-results strong{font-variant-numeric:tabular-nums}
-.profile-pass-list .profile-pass-add{justify-self:start;display:inline-flex;align-items:center;gap:6px}
-@media(max-width:720px){
-  .profile-pass-row{grid-template-columns:repeat(3,minmax(0,1fr)) 36px}
-  .profile-pass-row>strong{grid-column:1/-1}
+.profile-pass-list .profile-pass-add{display:inline-flex;align-items:center;gap:5px}
+@media(max-width:760px){
+  .compact .profile-pass-header .profile-pass-toggle,.compact .profile-pass-header .profile-pass-remove{min-height:44px}
+  .compact .profile-pass-header .profile-pass-remove{width:44px}
+  .profile-pass-wait,.profile-pass-motion>summary{min-height:36px}
 }
-@media(max-width:470px){
-  .profile-pass-row{grid-template-columns:minmax(0,1fr) 36px}
-  .profile-pass-row>.parameter-field,.profile-pass-row>.app-select{grid-column:1}
-  .profile-pass-row .profile-pass-remove{grid-column:2;grid-row:2}
+@media(max-width:500px){
+  .compact .profile-pass-header .profile-pass-toggle{display:grid;grid-template-columns:16px minmax(0,1fr);gap:2px 5px}
+  .profile-pass-values{grid-column:2;font-size:11px}
+  .profile-pass-motion-fields{grid-template-columns:minmax(0,1fr)}
 }
 .compact .profile-workflow .parameter-field{width:100%;max-width:none}
 .compact .profile-workflow .profile-name-field{max-width:540px}
 .compact .profile-workflow .field-caption{min-height:22px;min-width:0}
 .compact .profile-workflow .info-button{width:21px;height:21px;min-height:21px;padding:0}
 .compact .profile-workflow .app-select>button,.compact .profile-workflow .parameter-field input,.compact .profile-workflow .profile-actions button,
-.compact .profile-workflow .profile-create,.compact .profile-management button,.compact .profile-result>button{min-height:35px;font-size:13px;padding:6px 10px}
+.compact .profile-management button,.compact .profile-result>button{min-height:35px;font-size:13px;padding:6px 10px}
 .compact .profile-workflow .profile-actions{margin:0}
 .compact .profile-workflow .profile-actions button{flex:0 1 auto;min-width:0}
 .profile-management{display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--border);padding-top:9px}
-.compact .profile-management .profile-delete{margin-left:auto}
-.compact .profile-management .profile-delete:not(:disabled){color:var(--red);border-color:#b76d70;background:transparent}
-.compact .profile-management .profile-delete:hover:not(:disabled){background:#faefec}
+.profile-editor-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.simple-process-editor>.profile-editor-actions{justify-content:flex-end;margin-bottom:8px}
+.compact .profile-delete-trigger{flex:none;min-height:44px;padding-inline:10px}
+.compact .profile-delete-trigger:not(:disabled){color:var(--red);border-color:#b76d70;background:transparent}
+.compact .profile-delete-trigger:hover:not(:disabled){background:#faefec}
+.compact .profile-delete-confirm{background:var(--red);border-color:var(--red);color:white}
+.compact .profile-delete-confirm:hover:not(:disabled){background:#892025}
+.compact:not(.mobile-panel) #action-dialog.mobile-sheet{
+  position:fixed;inset:auto 0 0;margin:0 auto;padding:0;width:min(560px,100%);
+  border:1px solid var(--border);border-bottom:0;border-radius:16px 16px 0 0;overflow:hidden
+}
+.compact:not(.mobile-panel) #action-dialog .mobile-sheet-header{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 16px;border-bottom:1px solid var(--border)
+}
+#action-dialog.mobile-sheet:has(.profile-delete-confirm) #dialog-description{margin:0}
 .profile-test-lead{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 14px;font-size:13px}
 .profile-test-lead span,.profile-test-estimate small{color:var(--muted)}
 .profile-test-grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(225px,1fr);align-items:start;gap:14px}
@@ -103,7 +128,7 @@
 @media(min-width:1000px){
   .compact .profile-workflow .field-caption label,.compact .profile-workflow .app-select>label,.compact .profile-workflow .parameter-field{font-size:13px}
   .compact .profile-step>h3>button{min-height:40px;font-size:16px}
-  .compact .profile-workflow .profile-create,.compact .profile-management button,.compact .profile-workflow .profile-actions button,.compact .profile-result>button{min-height:38px;font-size:14px}
+  .compact .profile-management button,.compact .profile-workflow .profile-actions button,.compact .profile-result>button{min-height:38px;font-size:14px}
   .profile-step>h3 small,.profile-from-test{font-size:13px}
   .profile-result>strong{font-size:15px}
 }
@@ -116,7 +141,7 @@
   .profile-step-body:not([hidden]){padding:10px 13px}
   .compact .profile-step>h3>button{min-height:36px;padding-block:5px}
   .compact .profile-workflow .app-select>button,.compact .profile-workflow .parameter-field input,
-  .compact .profile-workflow .profile-create,.compact .profile-management button,.compact .profile-workflow .profile-actions button,
+  .compact .profile-management button,.compact .profile-workflow .profile-actions button,
   .compact .profile-result>button{min-height:33px}
   .profile-tool-grid{row-gap:7px}
   .profile-management{padding-top:6px}
@@ -127,7 +152,7 @@
   .profile-tool-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .compact .profile-tool-grid .field-caption{min-height:34px}
   .compact .profile-workflow .app-select>button,.compact .profile-workflow .parameter-field input,.compact .profile-workflow .profile-actions button,
-  .compact .profile-workflow .profile-create,.compact .profile-management button,.compact .profile-result>button,.compact .profile-pass-buttons button{min-height:44px}
+  .compact .profile-management button,.compact .profile-result>button,.compact .profile-pass-buttons button{min-height:44px}
 }
 @media(max-width:490px){
   .profile-step-body:not([hidden]){padding:10px}

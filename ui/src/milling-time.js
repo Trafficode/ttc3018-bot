@@ -1,5 +1,17 @@
 const defaultRapidZ = 300;
 
+export function isolationComparison(report, limits, info, startXY) {
+  const opt = report?.optimization;
+  if (!opt || !report.checks?.passed || !report.millingMotion || !opt.beforeMotion) return null;
+  const time = motion => formatMillingTime(millingSeconds(motion, limits, info, {startXY}));
+  return {
+    commands: [opt.beforeCommands, report.commands].map(n => n.toLocaleString('pl-PL')).join(' → '),
+    before: time(opt.beforeMotion), after: time(report.millingMotion),
+    groundToEdge: opt.groundToEdge,
+    tolerance: opt.simplifyMm ? opt.simplifyMm.toLocaleString('pl-PL',{maximumFractionDigits:4}) : null,
+  };
+}
+
 export function millingSeconds(motion, limits, info = [], {approach, startXY} = {}) {
   if (!motion) return null;
   const clearance = limits.travel_clearance_mm;
@@ -23,4 +35,20 @@ export function formatMillingTime(seconds) {
   const remainder = total % 60;
   return [hours ? `${hours} godz.` : '', minutes ? `${minutes} min` : '',
     remainder || total === 0 ? `${remainder} s` : ''].filter(Boolean).join(' ');
+}
+
+export function projectTime(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  if (seconds < 60) return '< 1 min';
+  const minutes = Math.round(seconds / 60);
+  const h = Math.floor(minutes / 60), m = minutes % 60;
+  return [h && `${h} godz.`, m && `${m} min`].filter(Boolean).join(' ');
+}
+
+export function stageEstimate({sd, live, previewSeconds}) {
+  const total = projectTime(sd?.active ? sd.estimatedSeconds ?? previewSeconds : previewSeconds);
+  const progress = sd?.active && live && !sd.finishSignalAt &&
+    (sd.phase === 'running' || (sd.finishedFiles > 0 && ['between','waiting','uploading','upload_failed'].includes(sd.phase)));
+  const remaining = progress ? projectTime(sd.remainingSeconds) : null;
+  return {total, remaining};
 }

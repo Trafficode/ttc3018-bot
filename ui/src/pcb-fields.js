@@ -22,15 +22,16 @@ export const pcbFields={
   tabHeightMm:{label:'Wysokość mostka',unit:'mm',min:.2,max:.8,help:'Tyle laminatu pozostaje w czterech miejscach, żeby płytka nie odpadła podczas wycinania. Mostki odcinasz po obróbce.'}
 };
 export const initialProcessValues={skinMm:.2,uncertaintyMm:.05,backingMm:'',breakthroughMm:.2,drillPointAngleDeg:118,drillFeed:'',drillPower:'',millFeed:'',millPlunge:'',millPower:'',stepDownMm:'',cuttingLengthMm:'',tabWidthMm:3,tabHeightMm:.3,retention:'skin',clearanceMm:3,millDiameterMm:1};
+export const fineFeedPresets=Array.from({length:11},(_,index)=>10+index);
 export const pcbPresets={
   thicknessMm:[.6,.8,1,1.2,1.5,1.6,2,2.4], skinMm:[.15,.2,.25,.3,.4,.5],
   uncertaintyMm:[.02,.03,.05,.08,.1,.15,.2], backingMm:[2,3,5,8,10,15,20],
   clearanceMm:[1,2,3,4,5,6,8,10], breakthroughMm:[.1,.15,.2,.25,.3,.4,.5],
   drillPointAngleDeg:[90,118,120,130,135,140],
-  drillFeed:[5,10,15,20,30,40,50,60,80,100],
-  drillOverrunMm:[.2,.3,.5,.8,1,1.5,2,3,4,5],
-  millFeed:[10,20,30,50,60,75,100,150,200,250,300],
-  millPlunge:[1,5,10,15,20,30,40,50,75,100],
+  drillFeed:[5,...fineFeedPresets,30,40,50,60,80,100],
+  drillOverrunMm:[.1,.2,.3,.5,.8,1,1.5,2,3,4,5],
+  millFeed:[...fineFeedPresets,30,50,60,75,100,150,200,250,300],
+  millPlunge:[1,5,...fineFeedPresets,30,40,50,75,100],
   remainingMm:[.1,.15,.2,.3,.4,.5,.8,1,1.5,2],
   millOverrunMm:[.1,.2,.3,.5,.8,1,1.5,2,3,4,5],
   drillPower:[100,200,300,400,500,600,700,800,900,1000],

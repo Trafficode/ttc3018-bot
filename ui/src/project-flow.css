@@ -3,4 +3,22 @@
 .project-stock-editor{margin:12px 0;max-width:300px}.project-heading{align-items:center}.project-heading>.text-button{flex:none}.compact .project-stage-tabs button{display:grid;grid-template-columns:20px auto;min-height:60px;column-gap:7px;row-gap:3px;padding:8px 5px}.project-stage-tabs small{grid-column:1/-1}.compact .project-stage-tabs button:not([aria-selected=true]):hover{background:var(--surface)}.project-operation .cam-preview figcaption{display:none}.project-operation>.cam-preview{margin:10px 0}.project-primary{position:sticky;bottom:0;z-index:3}.project-back{margin-bottom:10px}
 @media(max-width:540px){.project-stage-tabs{margin:14px 0}.project-operation .cam-preview canvas{max-height:170px}.project-heading p{font-size:12px}.project-tool{margin:7px 0 11px}.operation-phases{margin:10px 0 5px}.project-hint{margin:8px 0}.project-message{padding:5px 0}.project-operation .project-primary{margin:8px 0}}
 .pcb-project{position:relative}.compact .project-back{position:absolute;top:0;left:0;min-width:32px;min-height:44px;margin:0;padding:0;font-size:0}.project-heading h2{padding-left:36px}.project-heading{min-height:62px}.project-heading p{margin-top:6px}.compact .project-stage-tabs button:not([aria-selected=true]){background:var(--surface);color:var(--ink)}
+.project-lifecycle-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.project-lifecycle-actions button {
+  min-height: 44px;
+  padding: 5px 9px;
+  white-space: nowrap;
+  font-size: 13px;
+}
 @media(max-width:540px){.project-operation .cam-preview canvas{max-height:145px}}
+.project-recovery-card {border:1px solid var(--border,#b8b2a1);border-left:4px solid #9a6b27;border-radius:8px;padding:12px 16px;margin-block:8px 12px}
+.project-recovery-card h3,.project-recovery-card p {margin:0 0 8px}
+.project-recovery-card label {margin-block:8px}
+.project-recovery-card details {margin-top:10px}
+.recovery-actions {display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.project-recovery-card summary {cursor:pointer}

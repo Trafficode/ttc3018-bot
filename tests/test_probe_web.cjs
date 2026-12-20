@@ -13,7 +13,6 @@ const assert = require('node:assert/strict');
       actions.push(payload);
       if (payload.action === 'probe_start') {
         status.cnc.z_probe = {state:'starting',active:true};
-        result.probe_lease = 'owner-only';
       }
     }
     return {ok:true,json:async()=>JSON.parse(JSON.stringify(payload ? result : status))};
@@ -27,16 +26,13 @@ const assert = require('node:assert/strict');
   assert.equal(owner.manualReady.value,false);
   assert.equal(owner.connectReady.value,false);
   assert.match(owner.notice.value.text,/sondowanie aktywne/);
-  const [heartbeatId, heartbeat] = [...timers].find(([,timer])=>timer.delay===2000);
-  timers.delete(heartbeatId); await heartbeat.callback();
-  assert(actions.some(payload=>payload.action==='probe_heartbeat'&&payload.lease==='owner-only'));
+  assert.deepEqual(actions.map(payload=>payload.action), ['probe_start']);
   owner.stop();
   const observer = createController(fetcher, clock);
   const before = actions.length;
   observer.start(); await new Promise(resolve=>setImmediate(resolve));
-  const [observerId, observerHeartbeat] = [...timers].find(([,timer])=>timer.delay===2000);
-  timers.delete(observerId); await observerHeartbeat.callback();
-  assert.equal(actions.length,before,'An observer must never renew another probe');
+  assert.equal(observer.probing.value,true);
+  assert.equal(actions.length,before,'Opening the panel only reads probe state');
   observer.stop();
   status.cnc.z_probe = {state:'completed',active:false};
   await owner.refresh();
@@ -55,5 +51,5 @@ const assert = require('node:assert/strict');
   assert.match(owner.notice.value.text,/nie wykryła styku/);
   assert.match(owner.notice.value.text,/zadanym zakresie zjazdu/);
   assert.match(owner.notice.value.text,/odległość od powierzchni/);
-  console.log('Probe UI controller: ownership, heartbeat, command guards, completion and persistent errors: PASS');
+  console.log('Probe UI controller: passive reconnection, command guards, completion and persistent errors: PASS');
 })().catch(error=>{console.error(error);process.exitCode=1;});

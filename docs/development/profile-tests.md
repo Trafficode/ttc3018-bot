@@ -50,7 +50,7 @@ equal depth steps keep their existing settings until the list is edited.
 ## Manual motion and Z zero
 
 Manual jog defaults to 300 mm/min. The standalone Z-zero search accepts
-0.1–10 mm, with F10–60 and its existing explicit confirmation, heartbeat and
+0.1–10 mm, with F10–60 and its existing explicit confirmation, controller-status and
 contact validation. The initial selection remains 1 mm. A 10 mm maximum is
 a search distance, not a milling depth. Surface/service/profile-test mapping
 retains its separate 1.4 mm maximum search distance.
@@ -59,8 +59,8 @@ Contact diagnostics are retained when observed during manual motion, then
 remain valid after release and return to Idle. Idle polling is 100 ms so brief
 contact is less likely to be missed. The input must still be open at start.
 The zero panel explains the exact remaining blocker: connection, fresh report,
-Idle, outstanding operation, contact verification/release, input ranges or
-missing coordinates. A contact test never bypasses any other start guard.
+Idle, outstanding operation, active contact, input ranges or missing coordinates.
+The start dialog reminds the operator to check the wiring.
 
 For new named profiles, uploaded NC must use the exact saved cutting depth,
 matching profile metadata, feeds and S. Depth/feed overrides are rejected.
@@ -111,7 +111,7 @@ not rewrite G54 X/Y or automatically select a subsequent field.
    The contact search at each grid point is capped at 1.4 mm.
    A verified no-contact outcome ends the test with the connection available.
 4. Monitor reference, mapping and cutting in the same view. Stop is available
-   throughout. A failed/stopped scan, stale owner heartbeat, profile/offset
+   throughout. A failed/stopped scan, stale CNC position, profile/offset
    drift or invalid map prevents transition to cutting. There is no automatic
    retry and no transition triggered by status polling or reopening the page.
 5. Inspect the completed pattern. A finishing pass still requires a separate
@@ -123,11 +123,8 @@ clip removal or a second start. The wire must remain clear of the moving axes.
 One confirmation explicitly authorizes Z reference, mapping and spindle/cutting.
 
 The combined `profile_test_start` action requires the saved profile identity,
-current session/position, `confirmed: true` and `fixed_probe: true`. It returns a
-private `cycle_lease`; only its owning browser can renew it with
-`profile_test_heartbeat`. The lease spans both probing and cutting. It is never
-included in status, persisted, or restored after restart. Observers cannot
-continue the cycle. Existing standalone service preparation/cutting remains
+current session/position, `confirmed: true` and `fixed_probe: true`. The RPi runs
+the accepted probe and cut after the panel closes. Existing standalone service preparation/cutting remains
 independent; legacy profile preparation/cut routes remain for compatibility.
 
 The original uploaded job has its own runner and is never replaced by the test.

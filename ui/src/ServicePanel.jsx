@@ -71,7 +71,7 @@ export function ServicePanel({controller, cnc, ask}) {
   const config = {depth: Number(depth), width: Number(width), tip: Number(tip), angle: Number(angle), feed: Number(feed), plunge: Number(plunge), power: Number(power)};
   const geometry = serviceGeometry(config);
   const valid = !geometry.error && Object.values(config).every(Number.isFinite) && config.feed >= 10 && config.feed <= 300 && config.plunge >= 1 && config.plunge <= 100 && config.power >= 1 && config.power <= 1000;
-  const canProbe = manual && valid && cnc.probe_tested && cnc.probe_triggered === false && Array.isArray(cnc.position) && cnc.position[2] >= 0 && cnc.position[2] <= 3;
+  const canProbe = manual && valid && cnc.probe_triggered === false && Array.isArray(cnc.position) && cnc.position[2] >= 0 && cnc.position[2] <= 3;
   const cutting = activeStates.includes(job.state);
   const origin = newSession ? cnc.position : ready || map?.active || cutting ? service.origin : (service.origin ? [service.origin[0], service.origin[1]+6.5] : cnc.position);
   const shownMap = ready || map?.active || cutting ? map : null;
@@ -96,7 +96,7 @@ export function ServicePanel({controller, cnc, ask}) {
     </fieldset>
     <label class="service-check"><input id="service-new" type="checkbox" disabled={busy} checked={newSession} onChange={event => {setNewSession(event.currentTarget.checked);setClipRemoved(false);}}/>Nowa sesja od aktualnego X/Y</label>
     <p class="service-hint">Istniejące Z=0 · pole 12 × 5 mm · następne pole +6,5 mm w Y. Zjazd sondy maks. 1,4 mm. Suwak ustawia tylko następną próbę.</p>
-    {!cnc.probe_tested && <p class="service-hint">Przed pomiarem sprawdź zwarcie krokodylków i rozewrzyj je. Ustaw Z pomiędzy 0 a 3 mm.</p>}
+    <p class="service-hint">Przed pomiarem ustaw Z pomiędzy 0 a 3 mm.</p>
     <div class="service-actions"><button id="service-probe" type="button" class={ready ? '' : 'primary'} disabled={!canProbe} onClick={() => {setClipRemoved(false);ask('service_prepare', {...params, new_session: newSession});setNewSession(false);}}><IconFocus2 size={17}/>{ready ? 'Pomiar następnego pola' : '1. Zmierz 5 punktów'}</button>
     <label class="service-check"><input id="service-clip" type="checkbox" disabled={!ready || busy} checked={clipRemoved && ready} onChange={event => setClipRemoved(event.currentTarget.checked)}/>Krokodylek zdjęty z frezu</label>
     <button id="service-cut" type="button" class="primary" disabled={!manual || !ready || !valid || !clipRemoved || cnc.probe_triggered !== false} onClick={() => ask('service_cut', {...params, map_id: map.id, clip_removed: true})}><IconPlayerPlay size={17}/>2. Wykonaj próbkę</button>

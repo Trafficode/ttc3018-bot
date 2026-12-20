@@ -3,9 +3,10 @@ import {AppSelect} from './AppSelect.jsx';
 import {FieldHelp} from './FieldHelp.jsx';
 
 export function ParameterField({id, label, value, onChange, options, min, max,
-  step = 1, help, disabled = false, scale = 1, emptyLabel,
+  step = 1, help, disabled = false, scale = 1, emptyLabel, commitOnBlur=false,
   format = v => Number((v * scale).toFixed(6)).toLocaleString('pl-PL', {maximumFractionDigits:6})}) {
   const [custom, setCustom] = useState(false);
+  const [draft,setDraft]=useState(null);
   const input = useRef();
   const values = [...new Set([...options,
     ...(String(value).trim() && Number.isFinite(Number(value)) ? [Number(value)] : [])])].sort((a, b) => a - b);
@@ -23,9 +24,13 @@ export function ParameterField({id, label, value, onChange, options, min, max,
         {value: 'custom', label: 'Własna wartość…'}]}/>
     {custom && <input ref={input} id={`${id}-custom`} type="number"
       aria-label={`${label} — własna wartość`} aria-describedby={help ? `${id}-help` : undefined}
-      min={min * scale} max={max * scale} step={step === 'any' ? 'any' : step * scale} value={display}
+      min={min * scale} max={max * scale} step={step === 'any' ? 'any' : step * scale} value={draft?.text??display}
+      onBlur={()=>{
+        if(draft){setDraft(null);draft.commit(draft.text===''?'':String(Number(draft.text)/scale));}
+      }}
       disabled={disabled} onInput={event => {
         const next = event.currentTarget.value;
+        if(commitOnBlur){setDraft({text:next,commit:draft?.commit??onChange});return;}
         onChange(next === '' ? '' : String(Number((Number(next) / scale).toFixed(6))));
       }}/>}
   </div>;
