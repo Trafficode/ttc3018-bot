@@ -9,7 +9,6 @@ import json
 import copy
 import math
 import secrets
-import time
 from pathlib import Path
 
 from monitor.compensation import compensate_program, live_offset
@@ -285,8 +284,6 @@ class Calibration:
         self.profile_identity = None
         self.repeat_snapshot = None
         self.cycle = None
-        self.cycle_lease = None
-        self.cycle_heartbeat_at = 0
         self.profile_path = profile_path or (
             Path.home() / ".local/share/bark-beetle/milling-profile.json"
         )
@@ -335,24 +332,11 @@ class Calibration:
         self.config, self.mode = config, "profile_test"
         self.profile_identity = {"id": self.profiles.active["id"], "fingerprint": self.profiles.active["fingerprint"]}
         self.cycle = {"phase": "probing", "active": True, "error": None}
-        self.cycle_lease = secrets.token_urlsafe(24)
-        self.cycle_heartbeat_at = time.monotonic()
         controller.last_probe = self.scan
-        return {"cycle_lease": self.cycle_lease}
-
-    def heartbeat_cycle(self, lease):
-        if not self.cycle or not self.cycle["active"] or not isinstance(lease, str) or not self.cycle_lease or not secrets.compare_digest(lease, self.cycle_lease):
-            raise ValueError("Nieprawidłowa sesja testu profilu.")
-        self.cycle_heartbeat_at = time.monotonic()
-        if self.scan.active():
-            self.scan.heartbeat(self.scan.lease)
-        elif self.runner.active():
-            self.runner.heartbeat(self.runner.lease)
 
     def cancel_cycle(self):
         if self.cycle and self.cycle["active"]:
             self.cycle.update(active=False, phase="stopped")
-        self.cycle_lease = None
 
     def tick_cycle(self, controller):
         """Advance exactly once in the USB owner, never from HTTP polling."""
@@ -364,8 +348,6 @@ class Calibration:
             try:
                 if self.scan.state != "completed" or not self.scan.valid:
                     raise ValueError(self.scan.error or "Pomiar Z nie został zakończony.")
-                if time.monotonic()-self.cycle_heartbeat_at > 8:
-                    raise ValueError("Utrata kontaktu z przeglądarką przed frezowaniem.")
                 self.cut(controller, {"confirmed": True, "fixed_probe": True,
                     "session": self.session, "map_id": self.scan.map_id,
                     "position": list(controller.report["position"]),
@@ -374,12 +356,10 @@ class Calibration:
                 self.cycle["phase"] = "cutting"
             except Exception as error:
                 self.cycle.update(active=False, phase="failed", error=str(error))
-                self.cycle_lease = None
                 if isinstance(error, RuntimeError):
                     controller._close(str(error))
         elif not self.runner.active():
             self.cycle.update(active=False, phase=self.runner.state, error=self.runner.error)
-            self.cycle_lease = None
 
     def repeat_status(self):
         """Expose eligibility only; the captured execution stays server-side."""

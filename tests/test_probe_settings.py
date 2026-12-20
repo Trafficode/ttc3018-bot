@@ -51,7 +51,25 @@ class ProbeSettingsTests(unittest.TestCase):
         self.assertEqual(values["travel_clearance_mm"], 3)
         self.assertEqual(values["z_feed_mm_min"], 20)
         self.assertFalse(values["tcp_auto_resume"])
+        self.assertEqual(values["z_comp_min_segment_mm"], 0)
+        self.assertEqual(values["z_comp_tolerance_percent"], 10)
+        self.assertEqual(values["z_comp_min_tolerance_mm"], 0)
+        self.assertEqual(values["z_comp_max_tolerance_mm"], .005)
         self.assertEqual(self.path.read_bytes(), old)
+
+    def test_compensation_settings_persist_without_invalidating_a_measurement(self):
+        self.connect_fake()
+        self.cnc.surface.valid = True
+        limits = {"z_comp_min_segment_mm": .15, "z_comp_tolerance_percent": 15,
+                  "z_comp_min_tolerance_mm": .002, "z_comp_max_tolerance_mm": .008}
+        saved = self.save(distance=10, feed=100, **limits)
+        self.assertTrue(self.cnc.surface.valid)
+        self.assertFalse(self.cnc.port.writes)
+        self.assertEqual(ProbeSettings(self.path).status(), saved)
+        self.assertEqual({key: saved[key] for key in limits}, limits)
+        with self.assertRaisesRegex(ValueError, "nie może przekraczać"):
+            self.save(z_comp_max_tolerance_mm=.001)
+        self.assertEqual(ProbeSettings(self.path).status(), saved)
 
     def test_out_of_range_and_corrupt_settings_block_motion_until_corrected(self):
         for distance, feed in ((0, 100), (10.1, 100), (True, 100),
@@ -59,7 +77,9 @@ class ProbeSettingsTests(unittest.TestCase):
             with self.subTest(distance=distance, feed=feed), self.assertRaises(ValueError):
                 self.save(distance, feed)
         for limits in ({"travel_clearance_mm": .49}, {"travel_clearance_mm": 10.01},
-                       {"z_feed_mm_min": 9}, {"z_feed_mm_min": 61}):
+                       {"z_feed_mm_min": 9}, {"z_feed_mm_min": 61},
+                       {"z_comp_min_segment_mm": -1}, {"z_comp_tolerance_percent": 0},
+                       {"z_comp_max_tolerance_mm": 0}, {"z_comp_min_tolerance_mm": True}):
             with self.subTest(limits=limits), self.assertRaises(ValueError):
                 self.save(**limits)
         self.path.write_text("broken json", encoding="utf-8")

@@ -11,7 +11,7 @@ replacement are blocked throughout active and paused jobs.
 
 ## Input
 
-One tool per file; .nc/.gcode/.tap/.ngc, ASCII, maximum 1 MiB, 20000 commands and
+One tool per file; .nc/.gcode/.tap/.ngc, ASCII, maximum 1 MiB, 60,000 commands and
 78 normalized characters per line. Semicolon/non-nested parenthesis comments
 are removed. Supported G words: G0, G1, G4 P0..10, G17, G21, G40, G49, G54,
 G80, G90, G94. Supported M words: M3, M5, M2, M30. Other letters: X/Y/Z, F, S, N.
@@ -70,11 +70,8 @@ lines. Stop sends hold plus GRBL soft reset, aborts and closes USB. Physically
 check spindle stop, reconnect and establish zero again. No resume-from-line or
 automatic reconnect exists. Software Stop is not a physical emergency stop.
 
-The owner browser receives a private lease and sends heartbeats every two
-seconds. After eight seconds without that browser the sender requests hold.
-Other viewers cannot renew the lease. Closing/backgrounding the tab can pause
-the job; confirmed Resume creates a new lease. Network loss cannot guarantee
-physical stop if RPi, USB or the controller fails.
+The station runs the confirmed program even when every panel closes. Any panel
+can request Pause or Stop. Resuming requires explicit confirmation.
 
 Alarm, startup banner, error, status missing for three seconds, oversized reply
 or ACK timeout aborts without retry. ACK timeout is 120 seconds while running;
@@ -85,7 +82,7 @@ hold/reset and discards it. No program starts on upload or service startup.
 ## Acceptance
 
 Tests use an in-memory byte port and simulated HTTP/DOM: fragmented ACKs,
-interleaved status, pause/resume, lease expiry, alarms/reset/error, stale status,
+interleaved status, pause/resume, operation without a browser, alarms/reset/error, stale status,
 timeouts, confirmation and manual-command exclusion. Hardware acceptance is
 still pending. First test a short spindle-off file above the material with the
 operator present, including Pause/Resume/Stop. Test spindle behavior separately

@@ -206,8 +206,6 @@ class JobRunner:
         self.pending = None
         self.error = None
         self.requested = None
-        self.lease = None
-        self.heartbeat_at = 0
         self.query_at = 0
         self.pending_at = 0
         self.receive = b""
@@ -222,6 +220,8 @@ class JobRunner:
         self.motion_idle = False
         self.motion_used = False
         self.drain_idle = False
+        self.tool_returning = False
+        self.return_ready = None
 
     def active(self):
         """Include held/draining jobs, so manual commands cannot interleave."""
@@ -243,7 +243,7 @@ class JobRunner:
             self.error_line = None
 
     def start(self, job_id, execution=None, *, checkpoint=0):
-        """Create a fresh browser lease; starting never happens implicitly."""
+        """Start the validated program on the station."""
         with self.lock:
             if self.state not in ("ready", "completed", "stopped", "failed"):
                 raise ValueError("Zadanie nie jest gotowe.")
@@ -268,9 +268,9 @@ class JobRunner:
             self.motion_idle = False
             self.motion_used = False
             self.drain_idle = False
-            self.lease = secrets.token_urlsafe(24)
-            self.heartbeat_at = time.monotonic()
-            return {"lease": self.lease}
+            self.tool_returning = False
+            self.return_ready = None
+            return
 
     def clear(self):
         """Forget an inactive upload without any serial or filesystem access."""
@@ -285,7 +285,6 @@ class JobRunner:
             self.pending = None
             self.error = None
             self.error_line = None
-            self.lease = None
             self.parked = None
 
     def control(self, action, job_id=None):
@@ -300,29 +299,18 @@ class JobRunner:
                     raise ValueError("Program się zmienił.")
                 self.parked = None
                 self.state = "running"
-                self.heartbeat_at = time.monotonic()
-                return {"lease": self.lease}
+                return
             elif action == "resume" and self.state == "paused" and not self.parked:
                 if job_id != self.job_id:
                     raise ValueError("Plik się zmienił.")
                 self.requested = "resume"
                 self.state = "resuming"
-                self.lease = secrets.token_urlsafe(24)
-                self.heartbeat_at = time.monotonic()
-                return {"lease": self.lease}
+                self.return_ready = None
+                return
             elif action == "stop" and self.active():
                 self.requested = "stop"
             else:
                 raise ValueError("Akcja niedostępna w tym stanie zadania.")
-
-    def heartbeat(self, lease):
-        """Other viewers cannot keep an unattended job's owner lease alive."""
-        with self.lock:
-            if not isinstance(lease, str) or not self.lease or not (
-                secrets.compare_digest(lease, self.lease)
-            ):
-                raise ValueError("Nieaktualna sesja zadania.")
-            self.heartbeat_at = time.monotonic()
 
     def status(self):
         """Report accepted lines separately from physical job completion."""
@@ -338,6 +326,8 @@ class JobRunner:
                 "total": total, "acknowledged": self.acknowledged,
                 "parked_pass": ({key: self.parked[key] for key in ("number", "kind")}
                                 if self.parked else None),
+                "tool_returning": self.tool_returning and self.state in ACTIVE,
+                "tool_returned": self.tool_returning and self.state == "completed",
                 "source_line": source_line, "error": self.error,
                 "bounds_mm": program["bounds_mm"] if program else None,
                 "max_feed": program["max_feed"] if program else None,
@@ -377,18 +367,19 @@ class JobRunner:
             logging.warning(
                 "CNC job interrupted: id=%s transport=%s cause=%s detail=%s "
                 "last_state=%s work_position=%s machine_position=%s status_age_s=%s "
-                "accepted=%s source_line=%s completed_tracks=%s stop_reset=%s",
+                "accepted=%s source_line=%s completed_tracks=%s stop_reset=%s tool_return=%s",
                 self.job_id, controller.transport, failure or state, reason, report.get("state"),
                 report.get("position"), report.get("MPos"),
                 round(time.monotonic()-controller.report_time, 3) if controller.report_time is not None else None,
                 self.acknowledged, self.error_line, self.checkpoint, reset,
+                self.tool_returning,
             )
-            if failure in ("tcp", "status_timeout"):
-                controller.save_isolation_interruption(self, failure, reason, was_running)
+            controller.save_isolation_interruption(self, failure or state, reason, was_running)
+            if controller.isolation_recovery and controller.isolation_recovery["job_id"] == self.job_id:
+                self.error = reason + " Postęp zapisany. Sprawdź wrzeciono i otwórz wznowienie w projekcie."
             self.pending = None
             self.parked = None
             self.requested = None
-            self.lease = None
             controller._close(self.error, link_failure=failure in ("tcp", "status_timeout"))
 
     def tick(self, controller):
@@ -414,12 +405,6 @@ class JobRunner:
                     self.waiting_resume = True
                     self.pending_at = now
                     self.requested = None
-                if self.state in ("running", "draining", "resuming"):
-                    if now - self.heartbeat_at > 8:
-                        self.requested = "pause"
-                        self.state = "pausing"
-                        self.waiting_resume = False
-                        self.error = "Utrata kontaktu z przeglądarką — pauza."
                 if self.requested == "pause":
                     controller.port.write(b"!")
                     self.requested = None
@@ -443,6 +428,7 @@ class JobRunner:
                                     "Nieoczekiwany stan: " + machine
                                 )
                             if self.wait_checkpoint is not None and machine == "Idle":
+                                controller.confirm_project_checkpoint(self, self.wait_checkpoint)
                                 self.checkpoint = self.wait_checkpoint
                                 self.wait_checkpoint = None
                                 self.checkpoint_idle = True
@@ -496,10 +482,23 @@ class JobRunner:
                         elif line.startswith(("error:", "ALARM:", "Grbl")):
                             raise RuntimeError(line)
                 if self.state == "draining" and self.drain_idle and not self.receive:
+                    program = self.execution or self.program
+                    target = program.get("tool_return")
+                    if self.acknowledged < len(program["lines"]):
+                        step = program["lines"][self.acknowledged]["tool_return_step"]
+                        controller.check_tool_return(target, step)
+                        if step == "lift" and self.motion_used:
+                            controller.pass_motion.restore(controller)
+                            self.motion_used = False
+                        self.return_ready = self.acknowledged
+                        self.state = "running"
+                        return
+                    if target:
+                        controller.check_tool_return(target, "arrived")
                     if self.motion_used:
                         controller.pass_motion.restore(controller)
+                    controller.finish_project_journal(self)
                     self.state = "completed"
-                    self.lease = None
                     return
                 if (self.state == "running" and self.wait_motion is not None
                     and self.motion_idle and not self.receive):
@@ -520,7 +519,7 @@ class JobRunner:
                     self.pending, self.wait_checkpoint, self.wait_park, self.wait_motion))
                 if waiting and self.state == "running":
                     if now - self.pending_at > 120:
-                        raise RuntimeError(
+                        raise TimeoutError(
                             "Brak potwierdzenia linii; bez ponawiania."
                         )
                 if not checkpoint_confirmed and self.state == "running" and not waiting:
@@ -530,8 +529,16 @@ class JobRunner:
                         self.state = "draining"
                         self.drain_idle = False
                     else:
+                        next_line = commands[self.acknowledged]
+                        if (next_line.get("tool_return_step")
+                                and self.return_ready != self.acknowledged):
+                            self.tool_returning = True
+                            self.state = "draining"
+                            self.drain_idle = False
+                            self.query_at = 0
+                            return
                         self.pending = self.acknowledged
-                        code = commands[self.pending]["code"] + "\n"
+                        code = next_line["code"] + "\n"
                         self.checkpoint_idle = False
                         controller.port.write(code.encode("ascii"))
                         self.pending_at = now

@@ -8,6 +8,7 @@
 import copy
 from datetime import datetime, timezone
 import json
+import logging
 import math
 from pathlib import Path
 import secrets
@@ -22,6 +23,7 @@ from monitor.pcb_flow import number
 from monitor.isolation import isolation_settings
 from monitor.pcb_progress import require_pad_trim_acceptance
 from monitor.project_bundle import bundle_summary
+from monitor.profiles import shared_motion
 
 KINDS = ("isolation", "drilling", "outline")
 ACTIVE = ("running", "paused", "pausing", "draining", "resuming")
@@ -35,9 +37,173 @@ class PcbProjects:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.library, self.cam = library, cam
         self.profiles, self.progress, self.cnc = profiles, progress, cnc
+        if self.progress is not None:
+            self.progress.journal = getattr(cnc, "journal", None)
         self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
         self.previews = {}
+        self.workspace_path = self.root / "panel" / "workspace.json"
+        self.workspace = self.empty_workspace()
+        try:
+            self.workspace.update(json.loads(self.workspace_path.read_text("utf-8")))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError):
+            logging.exception("Cannot read the panel selection. Machine recovery is kept separately.")
+            self.workspace = self.empty_workspace()
+        # A checkpoint from an older release can predate the shared workspace.
+        saved = getattr(cnc, "isolation_recovery", None)
+        if saved and (self.workspace["setupId"] != saved["datum"]["setupId"] or self.workspace["stage"] != saved["stage"]):
+            setup = saved["datum"]["setupId"]
+            flow = saved["program"]["pcb_flow"]
+            previous = self.workspace if self.workspace["setupId"] == setup else self.empty_workspace()
+            self.workspace = {**previous, "setupId":setup, "packageId":flow["packageId"],
+                              "stage":saved["stage"], "revision":secrets.token_hex(16)}
+            try:
+                self.workspace["thicknessMm"] = self.read(setup)["thicknessMm"]
+            except (ValueError, KeyError, OSError):
+                pass
+            self.save_workspace(self.workspace)
+
+    @staticmethod
+    def empty_workspace():
+        return {"revision": secrets.token_hex(16), "setupId": None, "packageId": None,
+                "stage": "isolation", "thicknessMm": None, "profiles": {},
+                "columns": 5, "rows": 5, "overlap": 50, "edgeMidpoints": False, "delivery": "stream",
+                "manual": {"step": .1, "customStep": None, "feed": 300, "power": 300, "probeDistance": 1}}
+
+    def save_workspace(self, workspace):
+        self.workspace_path.parent.mkdir(mode=0o700, exist_ok=True)
+        write_json(self.workspace_path, workspace)
+        self.workspace = workspace
+
+    def workspace_status(self):
+        with self.lock:
+            return copy.deepcopy(self.workspace)
+
+    def select_package(self, current, package_id):
+        if not isinstance(package_id, str) or not HASH.fullmatch(package_id):
+            raise ValueError("Niepoprawny identyfikator projektu.")
+        self.library.get(package_id)
+        directory = self.workspace_path.parent
+        if current["packageId"]:
+            write_json(directory / (current["packageId"]+".json"), current)
+        try:
+            previous = json.loads((directory / (package_id+".json")).read_text("utf-8"))
+            if previous["packageId"] != package_id or (
+                    previous["setupId"] is not None and
+                    self.read(previous["setupId"])["packageId"] != package_id):
+                raise ValueError("Niespójne ustawienie projektu.")
+        except FileNotFoundError:
+            previous = {**self.empty_workspace(), "packageId":package_id}
+        if previous["setupId"] is None:
+            previous["setupId"] = self.create_setup({"packageId":package_id})["id"]
+        return {**previous, "manual":current["manual"]}
+
+    def update_workspace(self, payload):
+        """One compare-and-swap per explicit edit. Opening a page only reads."""
+        with self.lock, self.cam.lock, self.cnc.lock:
+            current = self.workspace
+            if payload.get("revision") != current["revision"]:
+                raise ValueError("Inny panel zmienił przygotowanie. Sprawdź aktualne wartości.")
+            status = self.cnc.status()
+            if ((status.get("project_cycle") or {}).get("active") or status["job"]["state"] in ACTIVE
+                    or status["z_probe"]["active"] or ((status.get("calibration") or {}).get("job") or {}).get("state") in ACTIVE
+                    or self.cam.current):
+                raise ValueError("Poczekaj na zakończenie aktywnego etapu.")
+            patch = payload.get("changes")
+            fields = {"packageId", "newStock", "closeProject", "stage", "thicknessMm",
+                      "profileId", "columns", "rows", "overlap", "edgeMidpoints", "delivery", "manual"}
+            if not isinstance(patch, dict) or not patch or patch.keys() - fields:
+                raise ValueError("Niepoprawne ustawienia panelu.")
+            updated = copy.deepcopy(current)
+            if status.get("project_recovery") and "manual" not in patch:
+                raise ValueError("Dokończ zapisany etap lub zamknij zapis wznowienia.")
+            if "manual" in patch:
+                manual = patch["manual"]
+                if len(patch) != 1 or not isinstance(manual, dict) or not manual or manual.keys() - current["manual"].keys():
+                    raise ValueError("Niepoprawne nastawy ręczne.")
+                if "step" in manual and (isinstance(manual["step"], bool) or manual["step"] not in (.1, 1, 10, "custom")):
+                    raise ValueError("Niepoprawny krok.")
+                for key, low, high in (("customStep", .01, 300), ("feed", 1, 300), ("power", 1, 1000), ("probeDistance", .1, 10)):
+                    if key in manual:
+                        number(manual, key, low, high)
+                if "power" in manual and not float(manual["power"]).is_integer():
+                    raise ValueError("Moc wrzeciona musi być całkowita.")
+                updated["manual"].update(manual)
+            elif "packageId" in patch:
+                if len(patch) != 1:
+                    raise ValueError("Wybierz najpierw projekt.")
+                if patch["packageId"] != current["packageId"]:
+                    updated = self.select_package(current, patch["packageId"])
+            elif not current["setupId"]:
+                raise ValueError("Wybierz projekt.")
+            elif "closeProject" in patch or "newStock" in patch:
+                action = "closeProject" if "closeProject" in patch else "newStock"
+                if len(patch) != 1 or patch[action] is not True:
+                    raise ValueError("Niepoprawna akcja projektu.")
+                if ((status.get("project_sd") or {}).get("active")
+                        or ((status.get("calibration") or {}).get("cycle") or {}).get("active")):
+                    raise ValueError("Poczekaj na zakończenie aktywnego etapu.")
+                if status.get("connected") and (not status.get("fresh") or status.get("state") != "Idle"):
+                    raise ValueError("Poczekaj, aż frezarka będzie bezczynna.")
+                if action == "closeProject":
+                    # Preserve the board history. On reopening, reuse only the
+                    # per-project presets and create a fresh board setup.
+                    saved = {**current, "setupId": None, "stage": "isolation"}
+                    write_json(self.workspace_path.parent / (current["packageId"] + ".json"), saved)
+                    updated = {**self.empty_workspace(), "manual": current["manual"]}
+                else:
+                    run = self.create_setup({"packageId": current["packageId"]})
+                    updated.update(setupId=run["id"], stage="isolation")
+            else:
+                stage = patch.get("stage", current["stage"])
+                if stage not in KINDS:
+                    raise ValueError("Nieznany etap.")
+                if "profileId" in patch:
+                    identity = patch["profileId"]
+                    choices = (self.cnc.calibration.profiles.status()["profiles"] if stage == "isolation"
+                               else self.profiles.status()["profiles"])
+                    if not any(row["id"] == identity and row.get("kind", stage) in (stage, "legacy") for row in choices):
+                        raise ValueError("Nieznany profil narzędzia.")
+                    updated["profiles"][stage] = identity
+                for key in ("columns", "rows"):
+                    if key in patch and (type(patch[key]) is not int or not 3 <= patch[key] <= 11):
+                        raise ValueError("Siatka PCB wymaga 3–11 punktów.")
+                if "overlap" in patch and (type(patch["overlap"]) is not int or patch["overlap"] not in (0,50,75)):
+                    raise ValueError("Niepoprawna szerokość izolacji.")
+                if "edgeMidpoints" in patch and type(patch["edgeMidpoints"]) is not bool:
+                    raise ValueError("Niepoprawny plan pomiaru ramy.")
+                if "delivery" in patch and patch["delivery"] not in ("stream", "sd"):
+                    raise ValueError("Nieobsługiwany sposób wykonania etapu.")
+                if patch.get("thicknessMm") is not None:
+                    number(patch, "thicknessMm", .3, 3)
+                if "thicknessMm" in patch and patch["thicknessMm"] != current["thicknessMm"]:
+                    if self.read(current["setupId"])["thicknessMm"] is not None:
+                        updated["setupId"] = self.create_setup({"packageId": current["packageId"]})["id"]
+                updated.update({k:v for k,v in patch.items() if k != "profileId"})
+            if updated != current:
+                updated["revision"] = secrets.token_hex(16)
+                self.save_workspace(updated)
+                self.cnc.command_revision = secrets.token_hex(16)
+            return self.workspace_status()
+
+    def panel_request(self, operation, payload):
+        """Check the same selection and command version under the sender lock."""
+        with self.lock, self.cam.lock, self.cnc.lock:
+            if operation == "session":
+                return self.update_workspace(payload)
+            if "workspace_revision" in payload or getattr(self.cnc, "transport", None) == "wifi":
+                selected = self.workspace
+                if (payload.get("workspace_revision") != selected["revision"]
+                    or payload.get("setupId") != selected["setupId"]
+                    or payload.get("stage", selected["stage"]) != selected["stage"]):
+                    raise ValueError("Projekt lub etap zmienił się na innym panelu.")
+                self.cnc.claim_command(payload.get("command_revision"))
+            if operation in ("execute", "measure"):
+                return self.execute(payload, operation == "measure")
+            return {"xy": self.set_xy, "setup": self.create_setup, "prepare": self.prepare,
+                    "load": self.load}[operation](payload)
 
     def preview(self, package_id):
         """Source layout has no tool, thickness, CAM-job or CNC dependency."""
@@ -75,6 +241,15 @@ class PcbProjects:
             if stage not in KINDS or payload.get("confirmed") is not True or payload.get("fixed_probe") is not True:
                 raise ValueError("Potwierdź etap, narzędzie i stałe podłączenie sondy.")
             status = self.cnc.status()
+            delivery = payload.get("delivery", "stream")
+            if delivery not in ("stream", "sd") or (delivery == "sd" and measure_only):
+                raise ValueError("Nieobsługiwany sposób wykonania etapu.")
+            if delivery == "sd" and status.get("transport") != "wifi":
+                raise ValueError("Tryb SD wymaga połączenia Wi-Fi ze sterownikiem.")
+            if status.get("project_history_error"):
+                raise ValueError(status["project_history_error"])
+            if status.get("project_recovery"):
+                raise ValueError("Otwórz zapisany etap, aby wznowić obróbkę lub zmierzyć Z do wznowienia.")
             if not status.get("connected") or not status.get("fresh") or status.get("state") != "Idle" or status.get("job", {}).get("state") in ACTIVE or status.get("z_probe", {}).get("active") or status.get("calibration", {}).get("job", {}).get("state") in ACTIVE:
                 raise ValueError("Wykonanie etapu wymaga bezczynnej frezarki.")
             datum = status.get("project_datum") or {}
@@ -83,8 +258,21 @@ class PcbProjects:
             position = payload.get("position")
             if not isinstance(position, list) or len(position) != 3 or not status.get("position") or any(type(v) not in (int, float) or not math.isfinite(v) or abs(v-p) > .002 for v, p in zip(position, status["position"])):
                 raise ValueError("Pozycja zmieniła się. Potwierdź etap ponownie.")
-            if not status.get("probe_tested") or status.get("probe_triggered") is not False:
-                raise ValueError("Sprawdź styk sondy i rozewrzyj go przed startem.")
+            park = datum.get("toolChange")
+            if park and position[2] > park["position"][2] - park["dropMm"] + .01:
+                if not self.cnc.sd.near(position, park["position"]):
+                    raise ValueError("Wróć do pozycji wymiany narzędzia przed pomiarem Z.")
+                if payload.get("tool_change_id") != park["id"]:
+                    raise ValueError("Rozpocznij pomiar z aktualnego panelu i potwierdź prześwit po wymianie narzędzia.")
+            elif "tool_change_id" in payload:
+                raise ValueError("Pozycja wymiany zmieniła się. Potwierdź start etapu ponownie.")
+            reference = datum.get("referenceXY") if delivery == "stream" else None
+            if not measure_only and reference and any(
+                abs(a-b) > .01 for a, b in zip(status["position"][:2], reference)
+            ):
+                raise ValueError("Wróć nad zapamiętany punkt wymiany narzędzia przed pomiarem Z.")
+            if status.get("probe_triggered") is not False:
+                raise ValueError("Przed pomiarem wejście sondy musi być rozwarte.")
             probe_settings = status.get("probe_settings") or {}
             if probe_settings.get("error") or ("probe_settings_revision" in payload and
                 payload["probe_settings_revision"] != probe_settings.get("revision")):
@@ -94,8 +282,9 @@ class PcbProjects:
                 if stage == "isolation":
                     isolation_settings(payload)
             result = self.cnc.project_cycle.reserve(run["id"], stage, datum["id"], position, measure_only,
-                auto_resume=not measure_only and stage == "isolation"
-                and status.get("transport") == "wifi" and probe_settings.get("tcp_auto_resume") is True)
+                auto_resume=delivery == "stream" and not measure_only and stage == "isolation"
+                and status.get("transport") == "wifi" and probe_settings.get("tcp_auto_resume") is True,
+                delivery=delivery)
             request = {**copy.deepcopy(payload), "packageId": run["packageId"]}
             thread = threading.Thread(target=self._execute, args=(request, result["cycle"]["id"]), daemon=True)
             thread.start()
@@ -111,7 +300,6 @@ class PcbProjects:
                 with self.lock, self.cam.lock, self.cnc.lock:
                     if not cycle.active() or cycle.record["id"] != cycle_id:
                         return
-                    cycle.check_owner()
                     status = self.cnc.status()
                     datum = status.get("project_datum") or {}
                     if datum.get("id") != cycle.record["datumId"] or not status.get("fresh") or status.get("state") != "Idle" or not status.get("position") or any(abs(a-b) > .002 for a, b in zip(status["position"], cycle.record["position"])):
@@ -156,6 +344,10 @@ class PcbProjects:
                             return
                         cycle.record["phase"] = "loading"
                         self.load({**payload, "confirmedTool": True}, cycle=True)
+                        if cycle.record.get("delivery") == "sd" and stage == "isolation":
+                            if "v_outline_start" in self.cnc.jobs.program:
+                                raise ValueError("Tryb SD wymaga oddzielnego etapu Obrys. Wyłącz obrys frezem V w Ścieżkach.")
+                            shared_motion(self.cnc.calibration.profiles.active)
                         cycle.begin_probe(self.cnc, payload)
                         return
                     elif current.get("state") not in ("running", "ready"):
@@ -288,6 +480,9 @@ class PcbProjects:
             kind = payload.get("stage")
             if kind not in KINDS:
                 raise ValueError("Wybierz etap projektu PCB.")
+            recovery = status.get("project_recovery") or {}
+            if recovery.get("setupId") == payload.get("setupId") and recovery.get("stage") == kind:
+                raise ValueError("Ten etap ma zapis wznowienia. Zamknij zapis przed zmianą CAM.")
             thickness = number(payload, "thicknessMm", .3, 3)
             package = self.library.get(payload.get("packageId"))
             cad = [file for file in package["files"] if file["kind"] == "cad"]

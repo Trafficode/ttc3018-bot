@@ -9,7 +9,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from monitor.cnc import Controller, parse_status
+from controller_fixture import Controller
+from monitor.cnc import parse_status
 
 
 class Port:
@@ -108,7 +109,7 @@ class ProbeTests(unittest.TestCase):
         self.assertNotIn('lease',self.cnc.probe.status())
         self.assertTrue(self.port.closed)
 
-    def test_confirmation_bounds_and_actual_pin_test_required(self):
+    def test_confirmation_bounds_and_open_input_without_contact_test(self):
         for key, value in (
             ("confirmed", False), ("distance", 0), ("distance", 10.1),
             ("distance", float("nan")),
@@ -121,13 +122,13 @@ class ProbeTests(unittest.TestCase):
                     self.start()
                 self.payload[key] = old
         self.cnc.probe_tested = False
-        with self.assertRaises(ValueError):
-            self.start()
-        self.cnc.probe_tested = True
         self.cnc._accept_status("<Idle|MPos:0,0,6|Pn:P>")
         with self.assertRaises(ValueError):
             self.start()
         self.assertEqual(self.port.writes, [])
+        self.cnc._accept_status("<Idle|MPos:0,0,6>")
+        self.start()
+        self.assertTrue(self.cnc.probe.active())
 
     def test_modal_units_inversion_and_busy_guards(self):
         for modal in (
@@ -146,8 +147,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.port.writes, [])
 
     def test_success_uses_contact_not_stopped_position(self):
-        result = self.start()
-        self.assertIn("probe_lease", result)
+        self.start()
         self.assertEqual(self.port.writes, [])
         self.cnc.probe.tick(self.cnc)
         self.assertIn(b"G90G38.2Z0.0000F20\n", self.port.writes)
@@ -181,7 +181,7 @@ class ProbeTests(unittest.TestCase):
                 self.assertIn(b"!\x18", self.port.writes)
                 self.assertFalse(any(b"G10" in v for v in self.port.writes))
 
-    def test_stop_and_browser_loss_abort(self):
+    def test_stop_guards_and_probe_continues_without_panel(self):
         self.start()
         for action in ("jog", "zero_z", "connect", "job_clear", "job_stop"):
             with self.assertRaises(ValueError):
@@ -191,14 +191,13 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.cnc.probe.state, "stopped")
         self.assertNotIn(b"G90G38.2Z0.0000F20\n", self.port.writes)
         self.setUp()
-        lease = self.start()["probe_lease"]
-        with self.assertRaises(ValueError):
-            self.cnc.action("probe_heartbeat", {"lease": "observer"})
-        self.cnc.action("probe_heartbeat", {"lease": lease})
-        self.cnc.probe.heartbeat_at -= 9
-        self.cnc.probe.tick(self.cnc)
-        self.assertEqual(self.cnc.probe.state, "failed")
-        self.assertTrue(self.port.closed)
+        self.start()
+        future = time.monotonic() + 9
+        with patch("monitor.probes.time.monotonic", return_value=future):
+            self.cnc.report_time = future
+            self.cnc.probe.tick(self.cnc)
+        self.assertTrue(self.cnc.probe.active())
+        self.assertFalse(self.port.closed)
 
     def test_timeout_and_no_status_abort(self):
         self.start()

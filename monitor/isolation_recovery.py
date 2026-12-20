@@ -46,6 +46,13 @@ def checkpoint_execution(execution, tracks, first=0):
     lines = execution["lines"]
     prefix = []
     begin = 0
+    if first == len(tracks):
+        # All retracts were confirmed. Only spindle-off, return and end remain.
+        tail = lines[tracks[-1]["to"]+1:]
+        if any(not line.get("tool_return_step") and line["code"] not in ("M5", "M2", "M30") for line in tail):
+            raise ValueError("Nie można wydzielić zakończenia programu.")
+        return {**execution, "lines": [dict(code=code, source_line=tracks[-1]["last"])
+                                       for code in ("G21G90G94G54", "M5")] + tail}
     if first:
         track = tracks[first]
         begin = track["from"] if track["park"] is None else track["park"]
@@ -63,7 +70,7 @@ def checkpoint_execution(execution, tracks, first=0):
         parse_program(execution["name"], "\n".join(
             [*codes, *(line["code"] for line in lines[begin:])]))
     stream = prefix
-    checkpoints = {track["to"]: index+1 for index, track in enumerate(tracks[:-1])}
+    checkpoints = {track["to"]: index+1 for index, track in enumerate(tracks)}
     for index in range(begin, len(lines)):
         stream.append(lines[index])
         if index in checkpoints:

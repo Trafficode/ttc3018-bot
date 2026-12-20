@@ -31,7 +31,20 @@ per axis (default 5×5, including rectangular grids). Drilling and outline
 each touch the reference and measure four corners of the intact copper frame.
 The frame is 1 mm outside the finished board, or the end-mill radius plus
 0.25 mm if that is greater. Outline can also measure the four edge midpoints.
-Return the mounted tool to the same intact copper reference before confirming.
+The first production reference touch selects the tool-change X/Y point for the
+live setup. Choose accessible, intact copper outside the cutting paths and
+confirm clearance above the clamps before the first start. After isolation and
+each drill diameter, the sender waits for Idle with the spindle off, lifts Z
+to the configured travel height above the highest sampled point, verifies Z
+and returns to the saved X/Y. The stage stays active until arrival is confirmed.
+Stop or a cut failure never initiates a return. A fault during the return stops
+the stage without automatic recovery or replay.
+
+Change the tool at this point using only Z, then start the next stage explicitly.
+Production probing requires the saved X/Y within 0.01 mm and measures a new Z
+for the mounted tool. If X/Y moved, return manually at a safe clearance.
+Diagnostic Z measurements can use another reference and do not replace the
+saved tool-change point. A new live XY confirmation clears the saved point.
 The preview and confirmation use the selected grid. Changing its dimensions
 requires a new matching map before Start; spacing must be at least 0.01 mm.
 The single dialog explicitly authorizes spindle startup after successful CAM and
@@ -49,7 +62,7 @@ and checks that the frame covers the validated program.
 
 The Project view lists every current condition preventing execution beside the
 Start button. The same readiness result drives the disabled state and its text:
-connection/fresh Idle, current coordinates, probe test/released input, live XY
+connection/fresh Idle, current coordinates, released probe input, live XY
 datum, valid material/tool, source bounds, geometry and exact reduction approval.
 Diagnostic measurement has its own smaller set of prerequisites. A failed older
 cycle is historical evidence, not a permanent execution interlock. Recovery
@@ -67,17 +80,17 @@ Project probes use G38.3. A missing contact is recoverable only after the contro
 reports a coherent PRB success=0 at the commanded limit, acknowledges the command
 and confirms fresh Idle, unchanged XY/WCO and a released probe. The probe and
 cycle end without assigning Z or starting any machining. USB, XY, selected tool,
-CAM and the still-connected probe-contact test remain available. The operator
+and CAM remain available. The operator
 corrects the position/circuit and starts a fresh cycle; incomplete maps are never
 reused. There is no automatic retry, withdrawal or move on this outcome.
-Unexpected ALARM/error, bad probe coordinates, timeout, Stop or lost heartbeat
+Unexpected ALARM/error, bad probe coordinates, timeout, Stop or loss of controller status
 still abort/reset/close as before because a stopped machine cannot be assumed.
 
 `z_probe.attempt` retains phase (reference/grid), point number, start XYZ, target
 Z, travel and feed in status/diagnostics. Failed-probe details show the old attempt
 separately from current readiness. ALARM:5 means no contact in the programmed
 travel, not a CAM rejection. The historical alarm can be acknowledged and clears
-from the primary banner after genuine reconnection/contact-test recovery or a
+from the primary banner after reconnection with a fresh Idle and open input or a
 new explicit start. It never grants a valid map or bypasses machine guards.
 
 ### Tight gaps and pad reduction
@@ -107,7 +120,7 @@ the exact immutable result. Loading records a timestamped acceptance and binds i
 to the job metadata; Start checks that binding. The source CAD is untouched.
 Wide gaps retain the original program without a reduction approval. Legacy CAM
 remains strict unless explicitly requested with `allowPadTrim: true`. Geometry
-parser checks, source/artifact hashes, operator lease, XY, Z and Stop gates remain.
+parser checks, source/artifact hashes, operator approval, XY, Z and Stop gates remain.
 
 One setup binds the source package, measured thickness and live G54 X/Y offset.
 All stages must retain that X/Y datum. Position with Move, select the project,
@@ -147,12 +160,11 @@ Operator-only routes require `X-PiloMill-Token`; POST requires same-origin JSON:
   `confirmed: true`. The explicit zero button is the operator confirmation.
 - `POST /api/pcb-projects/execute`: setup/stage, thickness, selected profile
   ID/fingerprint, current position, grid counts, `confirmed: true`,
-  `fixed_probe: true` and through-cut approval when applicable. Returns the private
-  `project_cycle_lease`. A reduction candidate additionally requires the exact
+  `fixed_probe: true` and through-cut approval when applicable. Returns the accepted cycle. A reduction candidate
+  additionally requires the exact
   `acceptedPadTrim` pair described above before any probing can begin. `/measure`
   never accepts reduction as authority to cut and never starts machining.
-- CNC actions `project_cycle_heartbeat` and `project_cycle_stop` renew/cancel the
-  cycle. Global Stop cancels preparation too; it cannot accidentally start probing.
+- `project_cycle_stop` cancels the cycle, including preparation.
 - `POST /api/pcb-projects/load`: `setupId`, `stage`, `confirmedTool: true`, and
   fresh `confirmedThroughCut: true` for full-through outline profiles.
 
@@ -162,11 +174,11 @@ hashes remain checked before loading. The existing isolated CAM worker retains
 private devices/network and resource limits. Connect and preparation share locks.
 Loading itself never probes or starts a job. The new ephemeral project cycle
 reserves the controller and owns the explicit preparation→probe→cut transition.
-Only its originating browser receives a private lease. Lost ownership, Stop,
+The station runs the approved cycle even when every panel is closed. Stop,
 failed CAM/probing, stale position or changed datum/profile prevent progression.
-The serial worker handles probe→cut without acquiring store/CAM locks; a bounded
-background preparer uses store→CAM→CNC lock order and checks position/lease again.
-Cycles and leases are never restored or resumed after service restart.
+The serial worker handles probe→cut without acquiring store/CAM locks. The bounded
+CAM preparer uses store→CAM→CNC lock order and checks the active cycle and position again.
+After a service restart the checkpoint requires explicit recovery.
 The library ingestion token cannot use these routes or control the machine.
 
 ## CAD import contract
@@ -174,7 +186,14 @@ The library ingestion token cannot use these routes or control the machine.
 `machining-project.json` binds exactly three stages to the source
 board hash, side, shared absolute KiCad datum and Gerber-mm bounds. Each stage
 has a file name and SHA-256. `tht-holes.json` has the same source hash and semantic
-component-pad holes. Slots or unknown component-pad holes disable drilling.
+component-pad holes. Unassigned slots or unknown pad holes disable drilling.
+Schema 3 adds a hashed `plated-slots.json` to the outline stage. Its two tool
+centres use the same transform as the round holes. The outline mill must match
+the slot width. CAM requires a continuous copper land extending at least
+0.30 mm beyond the slot, rejects overlapping holes and cuts the slots through
+before the perimeter. The outline preview shows the full width and rounded
+ends of the slots beside the mounting holes, even before preparation.
+Prepared CAM paths overlay the slots. Drilling shows only round THT holes.
 Schema 2 additionally binds `mounting-holes.json` to outline. Round mechanical
 holes are pocketed through the laminate before the outer profile, using the
 same centre-cutting end mill and depth steps. Slots, overlapping openings,

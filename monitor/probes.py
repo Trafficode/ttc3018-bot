@@ -6,7 +6,6 @@
 """A single copper touch sets G54 Z, then retracts; never starts itself."""
 
 import math
-import secrets
 import time
 
 
@@ -28,8 +27,6 @@ class ZProbe:
     def __init__(self):
         self.state = "idle"
         self.error = None
-        self.lease = None
-        self.heartbeat_at = 0
         self.deadline = 0
         self.query_at = 0
         self.receive = b""
@@ -51,7 +48,7 @@ class ZProbe:
         return self.state in ACTIVE
 
     def status(self):
-        """Expose phase and outcome, never the browser lease."""
+        """Expose probe phase and outcome."""
         return {"kind": "point", "state": self.state, "active": self.active(),
                 "job_id": self.completed_job_id,
                 "error": self.error, "attempt": self.attempt}
@@ -80,8 +77,8 @@ class ZProbe:
         report = controller.report
         if report["state"] != "Idle":
             raise ValueError("Sondowanie wymaga stanu Idle.")
-        if not controller.probe_tested or report["probe_triggered"]:
-            raise ValueError("Sprawdź zwarcie sondy, potem rozewrzyj styk.")
+        if report["probe_triggered"] is not False:
+            raise ValueError("Przed pomiarem wejście sondy musi być rozwarte.")
         settings = {}
         for line in controller.info:
             if line.startswith("$") and "=" in line:
@@ -125,19 +122,8 @@ class ZProbe:
         mode = 'G38.3' if self.recoverable_miss else 'G38.2'
         self.command = f"G90{mode}Z{target:.4f}F{feed:g}"
         self.record_attempt(position, target, feed, offset=controller.offset)
-        self.lease = secrets.token_urlsafe(24)
-        self.heartbeat_at = time.monotonic()
-        self.deadline = self.heartbeat_at + self.distance / feed * 60 + 8
+        self.deadline = time.monotonic() + self.distance / feed * 60 + 8
         self.query_at = 0
-        return {"probe_lease": self.lease}
-
-    def heartbeat(self, lease):
-        """Only the operator browser that started the probe keeps it alive."""
-        if not self.active() or not isinstance(lease, str) or (
-            not self.lease or not secrets.compare_digest(lease, self.lease)
-        ):
-            raise ValueError("Nieprawidłowa sesja sondowania.")
-        self.heartbeat_at = time.monotonic()
 
     def cancel(self):
         """Queue immediate abort for the serial owner; never resume a probe."""
@@ -153,7 +139,6 @@ class ZProbe:
             pass
         self.state = state
         self.error = reason + " Sprawdź maszynę; połącz i ustaw zero ponownie."
-        self.lease = None
         controller._close(self.error, link_failure=link_failure)
 
     def _write(self, controller, command, state):
@@ -223,7 +208,6 @@ class ZProbe:
                     raise RuntimeError("Nie potwierdzono bezczynności i pozycji po zjeździe bez styku.")
                 self.state = "failed"
                 self.error = "PROBE_NO_CONTACT — Nie wykryto styku z miedzią w dozwolonym zjeździe. Ustaw frez nad miedzią i ponów etap."
-                self.lease = None
                 controller.surface.invalidate(self.error)
                 return
             if self.state == "contact_wait":
@@ -247,7 +231,6 @@ class ZProbe:
                     self.completed_offset = list(controller.offset) if (
                         getattr(controller, "offset", None) is not None
                     ) else None
-                    self.lease = None
 
     def tick(self, controller):
         """Run bounded read/write work without blocking HTTP cancellation."""
@@ -260,8 +243,6 @@ class ZProbe:
         try:
             if controller.port is None:
                 raise RuntimeError("Utrata połączenia CNC podczas sondowania.")
-            if now - self.heartbeat_at > 8:
-                raise RuntimeError("Utrata kontaktu z przeglądarką.")
             if now > self.deadline:
                 raise RuntimeError("Przekroczono czas sondowania.")
             if controller.report_time is None or (

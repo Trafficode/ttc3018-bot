@@ -26,6 +26,10 @@ class FakePort:
     def write(self, data):
         self.writes.append(data)
 
+    @property
+    def in_waiting(self):
+        return 0
+
     def readline(self, size):
         if self.replies:
             return self.replies.pop(0).encode() + b"\n"
@@ -116,9 +120,10 @@ class CncTests(unittest.TestCase):
         port = FakePort(["<Idle|WPos:1,2,3>", "[VER:fixture]", "ok",
                          "$30=1000", "$32=0", "ok", "[GC:G0 G54 M5]", "ok",
                          "<Idle|WPos:1,2,3>"])
-        with patch("serial.Serial", return_value=port), patch("monitor.cnc.GrblTcp") as tcp, patch("monitor.cnc.time.sleep"), patch.object(port, "open", create=True), patch.object(port, "reset_input_buffer", create=True):
+        with patch("serial.Serial", return_value=port), patch("monitor.cnc.GrblTcp") as tcp, patch("monitor.cnc.time.sleep"), patch.object(port, "open", create=True):
             cnc.action("connect", {"transport": "usb"})
             tcp.assert_not_called()
+        self.assertTrue(cnc.status()["usb_console"]["active"])
         self.assertEqual(cnc.status()["transport"], "usb")
         self.assertEqual(cnc.status()["position"], [1, 2, 3])
 
@@ -277,6 +282,25 @@ class CncTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_status("<Idle|WPos:nan,1,2>")
 
+    def test_usb_console_is_not_opened_by_loading_the_service(self):
+        cnc = Controller()
+        with patch("serial.Serial") as serial:
+            self.assertFalse(cnc.status()["usb_console"]["active"])
+            serial.assert_not_called()
+
+    def test_usb_sender_reuses_the_open_diagnostic_port(self):
+        cnc = Controller()
+        port = FakePort(["<Idle|WPos:1,2,3>", "[VER:fixture]", "ok",
+                         "$30=1000", "$32=0", "ok", "[GC:G0 G54 M5]", "ok",
+                         "<Idle|WPos:1,2,3>"])
+        cnc.usb_console.port = port
+        with patch("serial.Serial") as serial:
+            cnc.connect("usb")
+            cnc._close("fixture")
+            serial.assert_not_called()
+        self.assertTrue(cnc.status()["usb_console"]["active"])
+        self.assertFalse(port.closed)
+
     def test_busy_machine_rejects_motion(self):
         cnc = Controller()
         cnc.port = FakePort(["<Run|WPos:1,2,3>"])
@@ -293,6 +317,52 @@ class CncTests(unittest.TestCase):
         cnc.action("jog", {"axis": "X", "distance": 0.1, "feed": 100})
         self.assertIn(b"$J=G91 G21 X0.1 F100\n", cnc.port.writes)
         self.assertEqual(cnc.status()["state"], "Jog")
+
+    def test_wifi_late_position_after_jog_keeps_link_and_never_repeats_motion(self):
+        cnc = Controller()
+        cnc.transport = "wifi"
+        cnc.port = FakePort(["<Idle|WPos:0,0,0>", "[GC:G0 G54 G21]", "ok", "ok"])
+        clock = [100.]
+        original_read = cnc._read
+
+        def delayed_read(*, starting=False):
+            clock[0] += .2
+            return original_read(starting=starting)
+
+        with patch("monitor.cnc.time.monotonic", side_effect=lambda: clock[0]), patch.object(cnc, "_read", delayed_read):
+            jog = {"axis":"X", "distance":10, "feed":300}
+            cnc.action("jog", jog)
+            status = cnc.status()
+            self.assertTrue(status["connected"] and status["awaiting_status"])
+            self.assertFalse(status["fresh"])
+            self.assertIsNone(status["position"])
+            sent = cnc.port.writes[:]
+            with self.assertRaisesRegex(ValueError, "aktualny odczyt"):
+                cnc.action("jog", jog)
+            cnc._manual_wifi_status()
+            self.assertEqual(cnc.port.writes, sent)
+            self.assertEqual(sent, [b"?", b"$G\n", b"$J=G91 G21 X10 F300\n", b"?"])
+            cnc.action("jog_cancel", {})
+            self.assertEqual(cnc.port.writes[len(sent):], [b"\x85"])
+            cnc.port.replies.append("<Jog|WPos:5,0,0>")
+            cnc._manual_wifi_status()
+            self.assertEqual(cnc.status()["state"], "Jog")
+            self.assertFalse(cnc.status()["awaiting_status"])
+            self.assertEqual(cnc.tcp_events["disconnects"], 0)
+
+    def test_wifi_manual_status_expires_and_socket_errors_propagate(self):
+        cnc = Controller()
+        cnc.transport = "wifi"
+        cnc.port = FakePort([])
+        cnc.manual_status_deadline = time.monotonic() - .1
+        with self.assertRaisesRegex(TimeoutError, "4 s"):
+            cnc._manual_wifi_status()
+        self.assertEqual(cnc.port.writes, [])
+        cnc.manual_status_deadline = None
+        with patch.object(cnc, "_read", side_effect=ConnectionResetError("peer reset")):
+            with self.assertRaises(ConnectionResetError):
+                cnc._manual_wifi_status()
+        self.assertIsNone(cnc.manual_status_deadline)
 
     def test_reset_closes_without_retry(self):
         cnc = Controller()

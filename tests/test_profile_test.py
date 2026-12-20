@@ -75,7 +75,6 @@ class ProfileTestTests(unittest.TestCase):
         result = self.action("profile_test_start", self.payload(fixed_probe=True, **options))
         scan = self.cnc.calibration.scan
         self.assertEqual(self.cnc.calibration.origin, [2, 3])
-        self.assertIn("cycle_lease", result)
         self.receive("[PRB:12,23,5.2:1]\nok\n<Idle|MPos:12,23,5.198|Pn:P>\n")
         travel_z = 5.2 + scan.clearance
         self.receive(f"ok\nok\n<Idle|MPos:12,23,{travel_z}|WCO:10,20,5.2>\n")
@@ -158,9 +157,6 @@ class ProfileTestTests(unittest.TestCase):
         job = calibration.runner.job_id
         self.advance_cycle()
         self.assertEqual(calibration.runner.job_id, job)
-        self.cnc.action("profile_test_heartbeat", {"lease": result["cycle_lease"]})
-        with self.assertRaises(ValueError):
-            self.cnc.action("profile_test_heartbeat", {"lease": "observer"})
         calibration.runner.state = "completed"
         self.advance_cycle()
         self.assertFalse(calibration.cycle["active"])
@@ -289,12 +285,12 @@ class ProfileTestTests(unittest.TestCase):
         self.assertEqual(generated["correction"], profile["model"])
         self.assertAlmostEqual(generated["centreline_spacing_mm"], .73)
 
-    def test_cycle_expired_owner_never_starts_cut(self):
+    def test_cycle_cancelled_by_operator_never_starts_cut(self):
         self.complete_cycle_scan()
-        self.cnc.calibration.cycle_heartbeat_at = time.monotonic()-9
+        self.cnc.panel_action("probe_stop", {})
         self.advance_cycle()
         self.assertFalse(self.cnc.calibration.runner.active())
-        self.assertEqual(self.cnc.calibration.cycle["phase"], "failed")
+        self.assertEqual(self.cnc.calibration.cycle["phase"], "stopped")
 
     def test_profile_test_uses_shared_probe_settings_without_changing_cut_feed(self):
         saved = self.cnc.action("probe_settings_save", {

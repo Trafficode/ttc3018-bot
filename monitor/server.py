@@ -271,8 +271,12 @@ class Handler(BaseHTTPRequestHandler):
             "default-src 'self'; frame-ancestors 'none'; "
             "base-uri 'none'; form-action 'none'",
         )
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionError, TimeoutError):
+            # A vanished HTTP client does not change the result of a command.
+            logging.debug("Client disconnected while receiving %s %s", self.command, urlsplit(self.path).path)
 
     def do_GET(self):
         """Serve the dashboard, status, fresh snapshot or shared MJPEG stream."""
@@ -304,7 +308,9 @@ class Handler(BaseHTTPRequestHandler):
                 )
             elif path == "/api/status":
                 status = self.server.state.status()
-                status["cnc"] = self.server.cnc.status()
+                with self.server.pcb_projects.lock, self.server.cnc.lock:
+                    status["cnc"] = self.server.cnc.status()
+                    status["panel_workspace"] = self.server.pcb_projects.workspace_status()
                 status["cnc_usb"] = self.server.cnc_usb.status()
                 status["control_token"] = self.server.control_token
                 status["cam_preparing"] = bool(self.server.cam.current)
@@ -354,9 +360,9 @@ class Handler(BaseHTTPRequestHandler):
                 with self.server.cam.lock, self.server.cnc.lock:
                     if self.server.cam.current:
                         raise ValueError("Poczekaj na przygotowanie projektu PCB.")
-                    result = self.server.cnc.action("connect", payload)
+                    result = self.server.cnc.panel_action("connect", payload)
             else:
-                result = self.server.cnc.action(payload.get("action"), payload)
+                result = self.server.cnc.panel_action(payload.get("action"), payload)
             body = json.dumps({"ok": True, **(result or {})}).encode()
             self.respond(200, "application/json", body)
         except (ValueError, TypeError) as error:

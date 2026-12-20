@@ -29,6 +29,7 @@ class PcbProgress:
         self.collection = collection
         self.process_profiles = process_profiles
         self.session = secrets.token_hex(16)
+        self.journal = None
 
     def read(self, item_id, status):
         """Accept completion only from the exact job in this server session."""
@@ -41,7 +42,17 @@ class PcbProgress:
             progress = {"completed": [], "loaded": None}
         loaded = progress.get("loaded")
         job = status.get("job", {})
-        if loaded and loaded["session"] == self.session and (
+        receipt = self.journal.receipt(loaded["jobId"]) if self.journal and loaded and (
+            loaded["session"] != self.session or loaded["jobId"] != job.get("id")
+            or job.get("state") == "completed") else None
+        if receipt and receipt["camId"] == item_id and receipt["index"] == loaded["index"] == len(progress["completed"]):
+            progress["completed"].append(loaded["index"])
+            progress.setdefault("events", []).append({"index": loaded["index"], "jobId": loaded["jobId"],
+                "completedAt": receipt["completedAt"], "commands": receipt["commands"],
+                "acknowledged": receipt["commands"], "mapId": receipt["mapId"]})
+            progress.update(loaded=None, xyOffset=receipt["xyOffset"], surfaceSpreadMm=receipt["surfaceSpreadMm"])
+            write_json(filename, progress)
+        elif loaded and loaded["session"] == self.session and (
             loaded["jobId"] == job.get("id")
             and loaded["index"] == len(progress["completed"])
             and job.get("state") == "completed"
@@ -68,6 +79,9 @@ class PcbProgress:
     def load(self, item_id, payload, cnc, xy_offset=None):
         """Explicitly load only the next operation after tool/setup review."""
         with self.collection.lock, cnc.lock:
+            recovery = cnc.status().get("project_recovery") or {}
+            if recovery.get("camId") == item_id:
+                raise ValueError("Ten program ma zapis wznowienia. Otwórz przerwany etap.")
             item = self.collection.get(item_id)
             accepted = require_pad_trim_acceptance(item, payload)
             if item.get("processProfile") and self.process_profiles:

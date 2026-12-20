@@ -249,12 +249,12 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(json.loads(service.profile_path.read_text()),
                          self.config)
 
-    def test_bounded_depth_and_probe_heartbeat_expiry(self):
+    def test_bounded_depth_and_stale_controller_status(self):
         for depth in (0, -1, 0.31, float("nan"), True):
             with self.assertRaises(ValueError):
                 self.start(depth=depth)
         self.start()
-        self.cnc.calibration.scan.heartbeat_at = time.monotonic() - 10
+        self.cnc.report_time = time.monotonic() - 10
         self.receive("")
         self.assertTrue(self.port.closed)
         self.assertFalse(self.cnc.calibration.scan.valid)

@@ -9,6 +9,7 @@ import math
 import secrets
 import time
 
+from monitor.pass_parking import needs_parking_touch
 from monitor.probes import ZProbe, probe_target_z
 
 MAX_PROBE_TRAVEL = 1.4
@@ -80,7 +81,7 @@ def plan_grid(bounds, payload):
 
 
 class SurfaceScan(ZProbe):
-    """One probe lease covers the reference touch and all XY/Z operations."""
+    """One probe operation covers the reference touch and all XY/Z operations."""
 
     def __init__(self):
         super().__init__()
@@ -154,9 +155,19 @@ class SurfaceScan(ZProbe):
             raise ValueError("Zakres pod zerem: 0,1–0,4 mm.")
         if controller.offset is None:
             raise ValueError("Brak odczytu WCO; zaczekaj na status CNC.")
+        # Only the station's project cycle and validated pass markers can
+        # request a move to the project origin. Diagnostic scans stay local.
+        park_at_zero = recoverable_miss and standalone_bounds is None and (
+            (controller.project_cycle.record or {}).get("delivery") == "sd"
+            or any(mark["stop"] for mark in program.get("pass_starts", ()))
+        )
         result = super().start(controller, {**payload, "distance": distance},
                                recoverable_miss=recoverable_miss)
         self.reference_xy = controller.report["position"][:2]
+        if park_at_zero and needs_parking_touch(area, self.reference_xy):
+            points.insert(0, {"x": 0, "y": 0, "parking": True})
+            for number, point in enumerate(points, 1):
+                point["number"] = number
         self.expected_xy_offset = controller.offset[:2]
         self.map_id = secrets.token_hex(12)
         self.job_id = controller.jobs.job_id if standalone_bounds is None else None
@@ -195,7 +206,6 @@ class SurfaceScan(ZProbe):
         if len(self.samples) == len(self.points):
             self.state = "completed"
             self.valid = True
-            self.lease = None
             return
         point = self.points[len(self.samples)]
         position = controller.report["position"]
@@ -261,7 +271,8 @@ class SurfaceScan(ZProbe):
             target = probe_target_z(max(-self.below, position[2] - limit))
             self.distance = position[2] - target
             self.record_attempt(position, target, self.feed,
-                                phase="grid", point=point["number"], offset=controller.offset)
+                                phase="parking" if point.get("parking") else "grid",
+                                point=point["number"], offset=controller.offset)
             self.deadline = (
                 time.monotonic() + self.distance / self.feed * 60 + 8
             )

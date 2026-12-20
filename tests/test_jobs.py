@@ -116,12 +116,11 @@ class ProgramTests(unittest.TestCase):
                 cnc.action("job_start", {"job_id": cnc.jobs.job_id})
             with self.assertRaises(ValueError):
                 cnc.action("job_start", {"job_id": "old", "confirmed": True})
-            result = cnc.action("job_start", {
+            cnc.action("job_start", {
                 "job_id": cnc.jobs.job_id, "confirmed": True,
             })
-            self.assertIn("lease", result)
+            self.assertEqual(cnc.jobs.state, "running")
         self.assertEqual(cnc.port.writes, [])
-        self.assertNotIn("lease", cnc.jobs.status())
 
     def test_clear_never_opens_usb_and_rejects_active_job(self):
         cnc = Controller()
@@ -165,7 +164,7 @@ class SenderTests(unittest.TestCase):
         self.cnc._accept_status("<Idle|WPos:0,0,0>")
         self.jobs = self.cnc.jobs
         self.jobs.load(parse_program("sample.nc", PROGRAM))
-        self.lease = self.jobs.start(self.jobs.job_id)["lease"]
+        self.jobs.start(self.jobs.job_id)
 
     def test_one_inflight_ack_and_physical_completion(self):
         self.jobs.tick(self.cnc)
@@ -211,16 +210,14 @@ class SenderTests(unittest.TestCase):
         commands = sum(data.endswith(b"\n") for data in self.port.writes)
         self.assertEqual(commands, 2)
 
-    def test_expired_owner_holds_without_auto_resume(self):
-        future = time.monotonic() + 9
+    def test_running_with_fresh_machine_status_needs_no_client_requests(self):
+        future = time.monotonic() + 30
         with patch("monitor.jobs.time.monotonic", return_value=future):
-            self.cnc.report_time = time.monotonic() + 9
+            self.cnc.report_time = future
             self.jobs.tick(self.cnc)
-        self.assertEqual(self.jobs.state, "pausing")
-        self.assertIn(b"!", self.port.writes)
-        self.assertNotIn(b"~", self.port.writes)
-        with self.assertRaises(ValueError):
-            self.jobs.heartbeat("wrong-viewer")
+        self.assertEqual(self.jobs.state, "running")
+        self.assertIn(b"G21G90G94G54\n", self.port.writes)
+        self.assertNotIn(b"!", self.port.writes)
 
     def test_stop_resets_closes_and_cannot_resume(self):
         self.jobs.control("stop")
@@ -257,7 +254,6 @@ class SenderTests(unittest.TestCase):
         self.jobs.tick(self.cnc)
         now = time.monotonic()
         with patch("monitor.jobs.time.monotonic", return_value=now + 121):
-            self.jobs.heartbeat_at = now + 121
             self.cnc.report_time = now + 121
             self.jobs.tick(self.cnc)
         self.assertEqual(self.jobs.state, "failed")

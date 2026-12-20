@@ -55,8 +55,8 @@ precision, not a claim of machine accuracy.
 
 The RPi generates and validates every point; the browser does not supply an
 unchecked movement list. The existing single serial owner performs probing.
-The initiating browser alone owns an 8-second heartbeat lease, including XY
-travel. Alarm, timeout, lost status/connection, unexpected coordinates, changed
+The station runs the confirmed scan after the panel closes.
+Alarm, timeout, lost status/connection, unexpected coordinates, changed
 offset or Stop aborts through hold/reset and closes CNC. No retry or resume
 occurs. Reference zero may already have changed: reconnect and establish zero
 again after failure. A partial map is never valid compensation.
@@ -83,7 +83,7 @@ A separate execution stream uses bilinear height interpolation. Feed moves are
 split into XY segments no longer than 0.5 mm or half a grid interval, whichever
 is smaller, and their Z follows the measured surface. Rapid moves retain at
 least the original positive clearance above the map's maximum height. G0 below
-the surface, extrapolation, invalid values and more than 20000 output commands
+the surface, extrapolation, invalid values and more than 60,000 output commands
 are rejected before the job starts. The generated stream passes the normal
 program validator and preserves source-line references for errors.
 
@@ -95,8 +95,8 @@ tool and mounting that were measured.
 ## API and verification
 
 `surface_start` requires confirmed, job_id, expected position, columns, rows,
-area, first-probe distance/feed, clearance and lower search depth. It returns
-the existing private probe lease; `probe_heartbeat` and `probe_stop` control it.
+area, first-probe distance/feed, clearance and lower search depth. `probe_stop`
+cancels the scan.
 Status exposes `cnc.surface_map`; the shared `cnc.z_probe` identifies the active
 scan with kind=surface. `job_start.surface_map_id` selects compensation.
 

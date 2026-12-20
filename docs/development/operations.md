@@ -12,7 +12,7 @@ camera or DHT22 tests; otherwise readers will compete for the same devices.
 | Install monitoring | `bash scripts/install-monitor.sh` | Enables user monitoring service |
 | Service status | `systemctl --user status ttc-monitor` | Shows camera/sensor service |
 | Service logs | `journalctl _SYSTEMD_USER_UNIT=ttc-monitor.service -n 50` | Shows capture and worker failures |
-| Stop monitoring | `systemctl --user stop ttc-monitor` | Releases camera and sensor only |
+| Stop monitoring | `systemctl --user stop ttc-monitor` | Stops monitoring and the CNC service |
 
 The dashboard shows temperature, humidity, sample age and camera health.
 The light workshop layout uses warm gray surfaces and amber selection marks.
@@ -62,8 +62,8 @@ POST `/api/cnc/action` accepts only allowlisted manual actions and a random
 requests; it is not a separate login or an agent/human permission boundary.
 Tailnet users with portal access can control the machine. Never grant untrusted
 users access. Unknown actions are rejected. Commands are never retried after
-timeout; their outcome may be unknown. Connection errors close USB and require
-explicit reconnection. Polling alone cannot open the port.
+timeout; their outcome may be unknown. Connection errors invalidate control.
+Polling alone cannot open the USB port.
 Hardware-free unit tests run via `bash scripts/check.sh`.
 Frontend connection-state tests run via `node tests/test_web.cjs` on a workstation
 with Node.js. They use simulated HTTP and DOM objects, never CNC hardware.
@@ -73,13 +73,22 @@ connected. Connecting and disconnecting have disabled progress states. USB
 ownership (`connected`) is separate from reading freshness (`fresh`); stale
 data hides coordinates and disables manual controls without claiming that USB
 is closed. Network failure shows an unknown CNC state and disables connection
-actions until status returns. There is no automatic reconnect.
+actions until status returns. Station settings control automatic Wi-Fi reconnect.
 
 Explicit disconnect queries current status and modal state, requires Idle and
-M5, then closes USB and clears cached coordinates and identity. Busy status or
-an active/unknown spindle mode rejects disconnect and leaves USB open. The
+M5, then releases control and clears cached coordinates and identity. An open
+USB descriptor remains available for diagnostics. Busy status or an
+active/unknown spindle mode rejects disconnect. The
 operator must physically confirm spindle stop: disconnect never sends M5 and
 does not stop the spindle. No settings, motion or reset commands are sent.
+During manual Wi-Fi operation a late position report hides coordinates and
+blocks the next move. After two seconds the service waits up to two more
+seconds for the same status query. This applies to idle polling and the
+position read after an acknowledged jog. The panel still allows jog cancel.
+A closed socket is reported immediately. Missing command acknowledgements,
+probe cycles and machining keep their existing failure handling. The service
+never repeats a jog. The journal records link losses and successful TCP returns.
+
 Run `timeout 30s .venv/bin/python scripts/monitor-smoke.py` for a live local
 acceptance test: fresh sensor data, a valid snapshot and at least two video frames.
 This uses the existing service, not competing hardware readers.
@@ -127,13 +136,19 @@ Linger may also support other user services; do not disable it indiscriminately.
 
 ## Operator dialogs and messages
 
-After a Wi-Fi/TCP interruption during project trace isolation, use the resume
-button in the same stage. The blue marker is the start of the first unconfirmed
-track. The panel waits for work coordinates and Idle, checks the original work
-offsets, and reuses the compensation from that run. Confirm that the board,
-fixture and tool are unchanged. If prompted, verify X/Y and the Z reference
-physically before confirming. An uncertain or changed reference must be resolved
-at the machine. The restart point is held for the current service session.
+Project stages over Wi-Fi and USB save the original program, compensated moves, profile,
+work offsets and measured grid in the service's local SQLite database. Each
+retract ends one isolation track, drill hole or outline pass. The sender waits
+for acknowledgement and Idle, then commits that boundary before continuing.
+Open Projects after a link failure or service restart. Confirm the same board,
+fixture, tool and reference. Resume repeats the first unconfirmed unit. After
+the last confirmed retract only the end of the program and any tool return remain.
+
+If Z is uncertain, go to the saved reference X/Y, then select **Zmierz Z do
+wznowienia**. The service measures the original grid again and rebuilds the
+compensation. Start the remaining work separately over the original transport.
+**Usuń zapis wznowienia** abandons the pending operation. Checkpoints apply
+to project stages. Restarting the service requires a new operator connection.
 
 The monitor journal records the failure type, last reported position, accepted
 commands, last completed track and the attempt to stop/reset the controller.
@@ -141,9 +156,8 @@ Station settings allow travel clearance from 0.5 to 10 mm and can disable
 automatic TCP reconnect. Up to ten reconnect attempts are spaced two seconds
 apart. The header shows link losses, restored connections and resumed cuts
 since the page was opened. The operator can enable automatic resume for trace
-isolation in the station settings. It requires the same live browser session, a
-confirmed stopped position between tracks, unchanged work offsets and the
-original map. If loss occurs mid-track, the panel offers manual recovery.
+isolation in the station settings. It requires a confirmed stopped position between tracks, unchanged work offsets
+and the original map. Restarting the process requires explicit recovery. If loss occurs mid-track, the panel offers manual recovery.
 
 Connection, disconnection, Start, Resume, material-zero changes and spindle start
 use an in-panel confirmation dialog. Initial focus is Cancel; Escape cancels.
@@ -163,6 +177,12 @@ tab also offers guarded single-point probing; see [probe workflow](z-probe.md).
 Its details disclosure contains session history. There are no separate tool
 status messages or floating toasts. See [frontend source and spindle preset](operator-ui.md).
 
-Frontend-only updates do not require restarting the service. Leave an active
-operator tab running during deployment; refresh after the job ends. Reloading
-the owner tab during a job loses its in-memory heartbeat lease and can pause it.
+The RPi continues the approved operation over Wi-Fi or USB after all panels
+close. Opening the panel reads the selected project, tool, stage and progress.
+Pause and Stop are available on every connected operator panel. Returning to
+a paused job or starting another stage requires an operator decision.
+
+The RPi stores the selected setup, tool choices, stock thickness, grid,
+isolation width and manual controls in its private project data directory.
+Each device can browse its own tabs. An edit or Start from an out-of-date
+screen is rejected.

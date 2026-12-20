@@ -201,9 +201,8 @@ class StartGateTests(unittest.TestCase):
             if command == "$#" else ["[GC:G54 M5]"]))
         self.cnc._status = Mock()
         self.cnc.report = {"state": "Idle", "position": [0, 0, 1]}
-        result = self.cnc.action("job_start", {
+        self.cnc.action("job_start", {
             "job_id": self.cnc.jobs.job_id, "confirmed": True})
-        self.assertIn("lease", result)
         self.assertEqual(self.cnc.jobs.state, "running")
         self.cnc.port.write.assert_not_called()
 

@@ -92,16 +92,145 @@ The server requires the fresh matching map, correct perimeter mode, unchanged XY
 and original CAM parameters at Start. It rejects feed/depth overrides and repeated
 Starts of a completed/stopped/failed flow operation. Reloading an incomplete stage
 creates a new job and requires new Z preparation. Existing exclusive sender,
-probe heartbeat, confirmation, pause/stop and surface-offset checks remain active.
+controller-status, confirmation, pause/stop and surface-offset checks remain active.
 
 ## Persistence and API
+
+Choose **Karta SD (Wi-Fi)** under **Przygotowanie PCB**. The project keeps this
+choice on the Pi. **Zmierz Z dla SD** prepares the toolpaths and starts
+measurement. **Start z SD** is a separate operator approval after parking.
+The mobile project list reopens after reload and provides an entry to the
+running stage. Longer forms use buttons to turn pages inside the bottom panel.
+
+Use **Opcje** in a project to start a new board or finish the current project.
+Starting over opens the isolation stage with a fresh setup. Finishing returns
+to the project list. Reopening the finished project starts with a fresh
+board and the saved project presets. Both actions keep machining history and
+require an idle controller if connected. They send no machine commands.
+
+The project shows missing prerequisites next to the start controls. Select an
+item to open the corresponding PCB setup, tool, probe settings or geometry.
+On mobile, **Pokaż wszystkie** opens the full list when space is limited.
+Waiting for fresh status is shown separately from operator actions. The
+standalone Z measurement has its own prerequisites and never starts machining.
+
+The experimental SD delivery mode is also available through the service. In
+`POST /api/pcb-projects/execute`, pass `delivery: "sd"` with the usual project,
+tool and confirmation data. The Pi probes the selected tool against the same
+surface plan and parks at project X/Y zero, 2 mm above the measured surface.
+It then waits for a separate, operator-confirmed `project_sd_start` action
+with the current `cycle_id`. A configured pause within a stage uses the
+same low parking position. The final SD file lifts 15 mm higher at the
+parking point for a tool change. Streamed isolation and drilling also
+return at travel height before lifting to 17 mm above the measured surface
+at the tool change point. Verify there is enough upward Z travel before
+starting the stage.
+
+For SD stages and streamed passes with a stop at X0 Y0, keep conductive
+copper accessible at the origin. If both the first Z touch and the grid
+miss the origin, the Pi probes X0 Y0 immediately after the reference touch.
+This extra touch uses the grid descent limit of 1.4 mm and leaves G54
+unchanged. Its measured height sets the parking level and contributes to
+travel clearance. The original grid still determines all cutting heights.
+Missing contact stops the cycle before the grid. Check the copper and the
+probe circuit before starting a new measurement. A diagnostic Z-only scan
+does not add the parking touch.
+
+After replacing the tool, start the next stage with its existing button.
+Check that the new tool has more than 10 mm of clearance before confirming.
+When the tool is at the confirmed exchange position, the panel jogs Z
+down 10 mm, checks Idle at the lower position, and starts Z probing.
+X/Y and work offsets stay unchanged during the jog. In SD mode, starting
+machining after the probe still requires **Start z SD**. Keep V-bit outline
+cuts in a separate stage before choosing SD delivery.
+
+### Recover a scheduled SD stop after a controller reset
+
+The controller can lose machine coordinates on a hardware restart. If Wi-Fi
+is unavailable, first check the work at the machine. Only use **Zapisz postój**
+after the whole indicated file has finished, both axes and spindle have stopped,
+and you have independently verified project X0 Y0 and a 2 mm tool gap above
+the copper. The first file can start and end at the same point. The position
+alone does not prove that the file finished. If uncertain, cancel.
+
+The offline confirmation records the boundary between two files without
+contacting the controller. Wait for the saved confirmation before a manual
+reset. Leave the stock, tool and axes untouched. The Pi keeps trying Wi-Fi.
+If the original coordinates return, use normal file confirmation.
+
+After a hardware restart, **Odtwórz XYZ** requires a new physical check.
+It is restricted to scheduled isolation stops, a matching controller profile,
+Idle, M5, G54, clear probe, no active SD file and machine XYZ at reset zero.
+One G10 L20 command assigns the saved park coordinates to the current position.
+It changes the persistent G54 offset. No axis moves and the spindle stays off.
+On an uncertain reply, **Sprawdź G54** only checks the readback. A mismatch,
+alarm, missing confirmation or changed setup blocks recovery. The Pi keeps the
+original compensated files and invalidates the old live surface. Check the
+next pass number and use **Następny plik** separately. Never use **Ponów plik**
+to advance to another pass.
+
+Consecutive isolation passes share one file uploaded over HTTP. A configured
+operator pause starts a new file. Depth, feed and spindle power remain per
+pass. The outline and its mounting holes use one file, as does each drilling
+diameter. The Pi polls the active filename and retains confirmed progress
+at file boundaries. Read progress within a file is informational.
+The project panel estimates machining time for the current tool after CAM.
+After Z mapping the SD estimate uses the compiled files, their feeds,
+retracts, dwells and parking moves. It excludes probing, uploads and time
+waiting for an operator. A compact time curve for each file maps its read
+percentage to approximate remaining work across files. The controller can
+read ahead of motion. Hide this estimate during lost contact and verification.
+Timing never confirms completion or authorizes movement.
+A lost Wi-Fi link triggers
+status-only reconnection with no attempt limit. If the link drops before a
+file start was sent, the Pi checks Idle, parking position, work offsets,
+spindle state and the live Z map. A verified setup returns to the start
+button and waits for operator confirmation. The Pi sends a file start
+once and requires the completion event, fresh Idle and the expected final
+position before advancing. It saves the `SD Print Finish!` event with the file and pass
+index as soon as it arrives. After a lost connection it uses that saved event to
+finish checking position, spindle state and work offsets. A TCP welcome message
+is treated as part of reconnection. An explicit controller alarm still requires
+review. The live status response does not replay the completion event. If the
+event was missed, an observed SD file at its expected end position can be
+confirmed by the operator. Before accepting, the Pi checks fresh Idle, the
+exact file and position, open probe input, spindle off, G54 and unchanged
+work offsets. It records the operator's confirmation and advances to the
+next file. A configured pause still requires a separate start. Alarms and
+controller resets block this option. The saved plan and review survive a Pi
+service restart. After a restart a pass never starts without a new operator
+confirmation.
+An unconfirmed file can be retried from its beginning if the controller is
+idle at the saved start position with unchanged offsets and no alarm or
+reported reset. Retrying preserves previously confirmed files.
+
+On project isolation, the execution copy joins straight cuts with the same
+direction and feed. It checks the interpolated Z map within each grid cell.
+Under **Ustawienia → Kompensacja Z**, set the allowed deviation as a percentage
+of current cut depth with a minimum and maximum in millimetres. By default
+it is 10% with a 0.005 mm cap. A minimum segment length applies to subdivisions
+added by the Z map. A value of zero disables the minimum. The execution copy
+keeps CAM corners, feed changes, retracts and short moves required by geometry.
+If the map cannot be followed with the selected limits, preparation stops
+before cutting. The saved settings apply to new execution files. They leave the
+probe grid and already prepared or uploaded files intact.
+The `project_sd` status exposes the current state and last observation.
+`project_sd_pause`, `project_sd_resume` and `project_sd_reconnect` also
+require an explicit confirmation for the current cycle. Stopping while
+offline ends retries and leaves the machine stop unconfirmed. Verify the
+installed controller firmware and SD card on a supervised bench before
+using this mode for cutting. The CNC-Boot bench test with firmware
+`1.1h.20250722` verified HTTP upload, native file start, both axes, return to
+the start position and the firmware completion message at a fixed Z, with
+the spindle off.
 
 The final report includes `sequence` and `material`. Programs are stored beside
 the immutable isolation result. `progress.json` is separate mutable execution
 evidence, with exact sender job IDs, completion events and the original XY offset.
 Only an actually completed matching job in this server session advances progress.
 Browser closure does not mark completion. Restart or file replacement requires
-reloading the unfinished operation. Manual checkboxes cannot skip a phase.
+reloading the unfinished operation. Manual checkboxes cannot skip a phase
+in a streamed job.
 
 Operator routes, with the existing token and same-origin POST checks:
 

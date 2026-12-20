@@ -37,8 +37,16 @@ def pcb_project_request(handler):
             package = parse_qs(url.query).get("packageId", [None])[0]
             respond(200, {"runs": store.list(package)})
             return True
+        if handler.command == "GET" and url.path == "/api/pcb-projects/current":
+            with store.lock:
+                setup = store.workspace["setupId"]
+                run = store.state(store.read(setup)) if setup else {}
+            respond(200, run)
+            return True
         if handler.command != "POST" or url.path not in (
-            "/api/pcb-projects/prepare", "/api/pcb-projects/load", "/api/pcb-projects/xy", "/api/pcb-projects/setup", "/api/pcb-projects/execute", "/api/pcb-projects/measure"
+            "/api/pcb-projects/prepare", "/api/pcb-projects/load", "/api/pcb-projects/xy",
+            "/api/pcb-projects/setup", "/api/pcb-projects/execute", "/api/pcb-projects/measure",
+            "/api/pcb-projects/session"
         ):
             respond(404, {"error": "Nieznana operacja projektu PCB."})
             return True
@@ -53,16 +61,9 @@ def pcb_project_request(handler):
         payload = json.loads(handler.rfile.read(length))
         if not isinstance(payload, dict):
             raise ValueError("Wymagany obiekt JSON.")
-        if url.path.endswith("/execute") or url.path.endswith("/measure"):
-            respond(202, store.execute(payload, url.path.endswith("/measure")))
-        elif url.path.endswith("/setup"):
-            respond(200, store.create_setup(payload))
-        elif url.path.endswith("/prepare"):
-            respond(202, store.prepare(payload))
-        elif url.path.endswith("/xy"):
-            respond(200, store.set_xy(payload))
-        else:
-            respond(200, store.load(payload))
+        operation = url.path.rsplit("/", 1)[1]
+        result = store.panel_request(operation, payload)
+        respond(202 if operation in ("execute", "measure", "prepare") else 200, result)
     except (ValueError, TypeError, KeyError) as error:
         respond(400, {"error": str(error) or "Niekompletne dane projektu."})
     except RuntimeError as error:
