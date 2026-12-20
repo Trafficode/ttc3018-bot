@@ -17,7 +17,8 @@ from unittest.mock import patch
 from monitor.calibration import Calibration, coupon, settings, tool_diameter
 from monitor.cnc import Controller
 from monitor.jobs import parse_program
-from monitor.profiles import ProfileStore, fit_profile, groove_evidence, groove_width
+from monitor.profiles import (ProfileStore, cut_schedule, fingerprint,
+                              fit_profile, groove_evidence, groove_width)
 
 
 CONFIG = {"tip": 0.1, "angle": 30, "feed": 100, "plunge": 20,
@@ -75,6 +76,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_draft_and_completed_double_pass_measurements(self):
         draft = self.store.create({**CONFIG, "source": "settings", "name": "Szkic",
+                                   "finishing_overlap_mm": .13,
                                    "corner_feed": 25, "outline_feed": 40, "depth_passes": 2})
         self.store.select(draft["id"])
         store = ProfileStore(self.path)
@@ -99,6 +101,7 @@ class ProfileTests(unittest.TestCase):
                 store.update({**payload, **invalid})
         result = store.update(payload)
         self.assertFalse(result.get("draft"))
+        self.assertNotIn("finishing_overlap_mm", result)
         self.assertEqual(result["corner_feed"], 25)
         self.assertEqual(result["outline_feed"], 40)
         self.assertEqual(result["depth_passes"], 2)
@@ -117,6 +120,24 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.update({**payload, "profile_fingerprint": current["fingerprint"]})
 
+    def test_legacy_overlap_keeps_signed_calibration_and_drops_on_edit(self):
+        before = self.activate()
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        legacy = next(p for p in data["profiles"] if p["id"] == before["id"])
+        legacy["finishing_overlap_mm"] = .2
+        legacy["fingerprint"] = fingerprint(legacy)
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        store = ProfileStore(self.path)
+        self.assertIsNone(store.error)
+        self.assertEqual(store.active, legacy)
+        updated = store.update({**CONFIG, "source": "settings", "name": "Modified",
+                                "profile_id": legacy["id"], "finishing_overlap_mm": .5,
+                                "profile_fingerprint": legacy["fingerprint"]})
+        self.assertNotIn("finishing_overlap_mm", updated)
+        self.assertEqual(updated["model"], before["model"])
+        self.assertEqual(groove_evidence(updated), groove_evidence(before))
+        self.assertEqual(ProfileStore(self.path).active, updated)
+
     def test_corner_feed_edit_preserves_measured_model_and_can_be_cleared(self):
         before = self.activate()
         payload = {**CONFIG, "source": "settings", "name": before["name"],
@@ -130,7 +151,41 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(ProfileStore(self.path).active, edited)
         payload["profile_fingerprint"] = edited["fingerprint"]
         self.assertEqual(self.store.update(payload), edited)
-        self.assertNotIn("corner_feed", self.store.update({**payload, "corner_feed": None}))
+        for invalid in (0, 5.1, True, "1"):
+            with self.assertRaisesRegex(ValueError, "Odległość przed zakrętem"):
+                self.store.update({**payload, "corner_distance_mm": invalid})
+        tuned = self.store.update({**payload, "corner_distance_mm": 1})
+        self.assertEqual(tuned["model"], edited["model"])
+        self.assertEqual(tuned["observations"], edited["observations"])
+        self.assertEqual(tuned["corner_distance_mm"], 1)
+        self.assertNotEqual(tuned["fingerprint"], edited["fingerprint"])
+        self.assertEqual(ProfileStore(self.path).active, tuned)
+        payload["profile_fingerprint"] = tuned["fingerprint"]
+        cleared = self.store.update({**payload, "corner_feed": None, "corner_distance_mm": None})
+        self.assertNotIn("corner_feed", cleared)
+        self.assertNotIn("corner_distance_mm", cleared)
+
+    def test_per_pass_corner_settings_override_legacy_values_and_survive_reload(self):
+        before = self.activate()
+        payload = {**CONFIG, "source": "settings", "name": before["name"], "profile_id": before["id"],
+                   "profile_fingerprint": before["fingerprint"], "corner_feed": 25, "corner_distance_mm": 1}
+        legacy = self.store.update(payload)
+        cuts = [{"depth": .03, "feed": 20, "power": 300},
+                {"depth": .04, "feed": 30, "power": 300, "corner_feed": 12, "corner_distance_mm": .4},
+                {"depth": .05, "feed": 40, "power": 300, "corner_feed": None}]
+        payload = {**payload, "profile_fingerprint": legacy["fingerprint"], "cut_passes": cuts}
+        for invalid in ({"corner_feed": 21}, {"corner_distance_mm": 5.1}):
+            with self.assertRaises(ValueError):
+                self.store.update({**payload, "cut_passes": [{**cuts[0], **invalid}, *cuts[1:]]})
+        updated = self.store.update(payload)
+        self.assertEqual(updated["corner_feed"], 25)
+        self.assertEqual(updated["cut_passes"], cuts)
+        self.assertEqual(updated["model"], legacy["model"])
+        self.assertEqual(updated["observations"], legacy["observations"])
+        reloaded = ProfileStore(self.path).active
+        self.assertEqual(reloaded, updated)
+        self.assertEqual(cut_schedule(reloaded), [
+            {**cuts[0], "corner_feed": 20, "corner_distance_mm": 1}, *cuts[1:]])
 
     def test_depth_passes_validate_and_preserve_existing_calibration(self):
         before = self.activate()
@@ -553,8 +608,7 @@ class ProfileTests(unittest.TestCase):
                 parse_program("test.nc", invalid)
 
     def test_selection_never_opens_usb_and_invalidates_maps(self):
-        cnc = Controller()
-        cnc.calibration = Calibration(self.path.with_name("preset.json"))
+        cnc = Controller(profile_path=self.path.with_name("preset.json"))
         profile = cnc.calibration.profiles.create(self.payload)
         cnc.surface.valid = True
         cnc.surface.map_id = "file-map"

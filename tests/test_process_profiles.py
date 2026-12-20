@@ -9,14 +9,14 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from http.server import ThreadingHTTPServer
 import threading
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 from monitor.process_profiles import ProcessProfiles
-from monitor.cnc import Controller
+from controller_fixture import Controller
 from monitor.jobs import parse_program
 from monitor.pcb_progress import PcbProgress
 from monitor.server import Handler
@@ -134,6 +134,23 @@ class RecipeTests(unittest.TestCase):
                         "confirmedTools": True}, profile())
         self.assertEqual(self.path.read_text(), "broken")
 
+    def test_delete_legacy_clears_all_its_selections_and_rolls_back_on_write_failure(self):
+        saved = self.save()
+        identity = {key: saved[key] for key in ("id", "fingerprint")}
+        for kind in ("drilling", "outline"):
+            self.store.select({**identity, "kind": kind})
+        before = self.store.status()
+        payload = {**identity, "confirmed": True}
+        with patch.object(self.store, "_commit", side_effect=OSError("fixture")):
+            with self.assertRaises(OSError):
+                self.store.delete(payload)
+        self.assertEqual(self.store.status(), before)
+        self.assertEqual(self.store.delete(payload), ProcessProfiles(self.path).status())
+        self.assertIsNone(self.store.status()["active"])
+        self.assertEqual(self.store.status()["activeByKind"], {})
+        with self.assertRaises(ValueError):
+            self.store.assert_snapshot(saved)
+
     def test_http_import_token_cannot_edit_and_saves_do_not_control_cnc(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.control_token = "fixture-token"
@@ -189,6 +206,23 @@ class RecipeTests(unittest.TestCase):
         server.cnc.status.return_value["job"]["state"] = "running"
         self.assertEqual(request("/api/pcb-profiles/save", payload)[0], 400)
         self.assertEqual(len(self.store.status()["profiles"]), 2)
+        server.cnc.action.assert_not_called()
+        delete = "/api/pcb-profiles/delete"
+        body = {key: independent[key] for key in ("id", "fingerprint")}
+        self.assertEqual(request(delete, {**body, "confirmed": True})[0], 400)
+        server.cnc.status.return_value["job"]["state"] = "empty"
+        server.cnc.status.return_value["project_sd"] = {"active": True}
+        self.assertEqual(request(delete, {**body, "confirmed": True})[0], 400)
+        server.cnc.status.return_value["project_sd"]["active"] = False
+        self.assertEqual(request(delete, body)[0], 400)
+        self.assertEqual(request(delete, {**body, "fingerprint": "stale", "confirmed": True})[0], 400)
+        self.assertEqual(request(delete, {**body, "confirmed": True}, operator=False)[0], 403)
+        self.assertEqual(request(delete, {**body, "confirmed": True}, origin="http://foreign")[0], 400)
+        code, result = request(delete, {**body, "confirmed": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(result["profiles"], [saved])
+        self.assertEqual(result["activeByKind"], {})
+        self.assertEqual(result, ProcessProfiles(self.path).status())
         server.cnc.action.assert_not_called()
 
 

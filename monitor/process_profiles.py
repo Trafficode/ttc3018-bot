@@ -175,6 +175,30 @@ class ProcessProfiles:
                 raise
             return profile
 
+    def delete(self, payload):
+        """Remove the confirmed revision and all selections that point to it."""
+        if payload.get("confirmed") is not True:
+            raise ValueError("Potwierdź usunięcie profilu.")
+        with self.lock:
+            profile = self.get(payload.get("id"))
+            if profile["fingerprint"] != payload.get("fingerprint"):
+                raise ValueError("Profil zmienił się; odśwież dane.")
+            identity = profile["id"]
+            old = self.data
+            self.data = {
+                **old,
+                "profiles": [item for item in old["profiles"] if item["id"] != identity],
+                "active": None if old["active"] == identity else old["active"],
+                "activeByKind": {kind: selected for kind, selected in old.get("activeByKind", {}).items()
+                                 if selected != identity},
+            }
+            try:
+                self._commit()
+            except Exception:
+                self.data = old
+                raise
+            return self.status()
+
     def assert_snapshot(self, snapshot):
         """Changed recipes require recalculation, not silent NC adaptation."""
         if snapshot.get("kind") == "selection":

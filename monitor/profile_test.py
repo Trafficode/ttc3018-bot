@@ -8,6 +8,7 @@
 import math
 
 from monitor.calibration import settings, tool_diameter
+from monitor.corner_feed import DEFAULT_CORNER_DISTANCE, corner_distances, corner_moves
 from monitor.jobs import parse_program
 from monitor.milling_time import milling_motion
 from monitor.profiles import (
@@ -24,7 +25,6 @@ MIN_STRIP_LENGTH = .8
 EDGE_MARGIN = .4
 MIN_SWEEP_GAP = .15
 OUTLINE_GAP = .02
-CORNER_ZONE_MM = .5
 
 
 def configuration(store, payload=None):
@@ -36,6 +36,7 @@ def configuration(store, payload=None):
     config = settings({**profile["conditions"], "depth": profile["depth"],
                        "width": STRIP_WIDTHS[-1]})
     config.update({key: profile.get(key) for key in (*OPTIONAL_FEEDS, *OUTLINE_SETTINGS)})
+    config["corner_distance_mm"] = profile.get("corner_distance_mm", DEFAULT_CORNER_DISTANCE)
     config["depth_passes"] = profile.get("depth_passes", 1)
     expected = {"profile_id": profile["id"],
                 "profile_fingerprint": profile["fingerprint"]}
@@ -55,7 +56,7 @@ def configuration(store, payload=None):
     ):
         raise ValueError("Wybierz obsługiwaną liczbę przejazdów i zakładkę.")
     return {**store.resolve(config, expected, allow_draft=True),
-            **{key: profile[key] for key in ("cut_passes", "outline_passes") if key in profile},
+            **{key: profile[key] for key in ("cut_passes", "outline_passes", "motion") if key in profile},
             "_profile_id": profile["id"], "passes": passes,
             "overlap_percent": overlap, "outline_enabled": outline_enabled}
 
@@ -112,6 +113,7 @@ def layout(config):
             "diameter_source": "calibrated" if config.get("_calibration") else "nominal",
             "shapes": shapes, "outline": outline if config.get("outline_enabled", True) else None,
             "settings": {**settings(config), **{key: config.get(key) for key in (*OPTIONAL_FEEDS, *OUTLINE_SETTINGS)},
+                         "corner_distance_mm": config.get("corner_distance_mm", DEFAULT_CORNER_DISTANCE),
                          "depth_passes": len(levels)},
             "depth_levels_mm": levels,
             "cut_passes": schedule,
@@ -120,7 +122,7 @@ def layout(config):
             "outline_depth_mm": outline_depth,
             "outline_power": edge_schedule[-1]["power"],
             "outline_diameter_mm": outline_diameter,
-            "corner_zone_mm": CORNER_ZONE_MM}
+            "corner_zone_mm": config.get("corner_distance_mm", DEFAULT_CORNER_DISTANCE)}
 
 
 def preview(store):
@@ -150,24 +152,6 @@ def preview(store):
         return {"error": str(error)}
 
 
-def contour_moves(points, feed, corner_feed):
-    """Split the straight edges between turns of a closed coupon polygon."""
-    targets = points[1:] + points[:1]
-    if corner_feed is None or corner_feed == feed:
-        yield from ((x, y, feed) for x, y in targets)
-        return
-    for start, end in zip(points, targets):
-        x, y = start
-        dx, dy = end[0] - x, end[1] - y
-        length = math.hypot(dx, dy)
-        # Avoid a redundant straight move below the G-code coordinate resolution.
-        if length > 2 * CORNER_ZONE_MM + .0001:
-            fraction = CORNER_ZONE_MM / length
-            yield x + dx * fraction, y + dy * fraction, corner_feed
-            yield end[0] - dx * fraction, end[1] - dy * fraction, feed
-        yield end[0], end[1], corner_feed
-
-
 def program(origin, config, *, plan=None):
     """Cut closed isolation contours; do not remove unused copper areas."""
     plan = layout(config) if plan is None else plan
@@ -176,12 +160,13 @@ def program(origin, config, *, plan=None):
     paths = [shape["paths"][lane] for lane in range(plan["passes"]) for shape in plan["shapes"]]
     schedule = plan["cut_passes"]
     levels = [row["depth"] for row in schedule]
-    sections = [("isolation", schedule, paths, config.get("corner_feed"))]
+    sections = [("isolation", schedule, paths)]
     include_outline = plan["outline"] is not None
     if include_outline:
-        sections.append(("outline", plan["outline_passes"], [plan["outline"]], None))
+        sections.append(("outline", plan["outline_passes"], [plan["outline"]]))
     spindle = None
-    for kind, rows, paths, corner_feed in sections:
+    for kind, rows, paths in sections:
+        distances = corner_distances(rows) if kind == "isolation" else ()
         explicit = "cut_passes" in config if kind == "isolation" else (
             config.get("outline_passes") or any(
                 "acceleration" in row or "junction_deviation" in row for row in schedule))
@@ -189,7 +174,6 @@ def program(origin, config, *, plan=None):
             stop = row.get("stop_before", False)
             if explicit:
                 commands.append(f"; BARK_BEETLE_PASS {kind} {number} {int(stop)}")
-            turn_feed = min(corner_feed, row["feed"]) if corner_feed is not None else None
             for points in paths:
                 x, y = points[0]
                 commands.append(f"G0 X{ox+x:.4f} Y{oy+y:.4f}")
@@ -198,8 +182,13 @@ def program(origin, config, *, plan=None):
                     spindle = row["power"]
                     stop = False
                 commands.append(f"G1 Z{-row['depth']:.5f} F{config['plunge']:g}")
-                for x, y, feed in contour_moves(points, row["feed"], turn_feed):
-                    commands.append(f"G1 X{ox+x:.4f} Y{oy+y:.4f} F{feed:g}")
+                for x, y, feed in corner_moves(
+                    [*points, points[0]], row["feed"],
+                    row.get("corner_feed") if kind == "isolation" else None,
+                    row.get("corner_distance_mm", DEFAULT_CORNER_DISTANCE),
+                    shared_distances=distances,
+                ):
+                    commands.append(f"G1 X{ox+x:.4f} Y{oy+y:.4f} F{str(float(feed)).removesuffix('.0')}")
                 commands.append("G0 Z2")
     commands.extend(["M5", "M30"])
     result = parse_program("profile-test.nc", "\n".join(commands))
@@ -215,7 +204,8 @@ def program(origin, config, *, plan=None):
         "passes": plan["passes"], "overlap_percent": plan["overlap_percent"],
         "depth_passes": len(levels),
         "depth_levels_mm": levels,
-        **({"cut_passes": schedule} if "cut_passes" in config else {}),
+        **({"cut_passes": config["cut_passes"]} if "cut_passes" in config else {}),
+        **({"motion": config["motion"]} if "motion" in config else {}),
         "step_mm": plan["step_mm"],
         "outline_enabled": include_outline,
         "outline_feed_mm_min": plan["outline_feed_mm_min"],
@@ -227,6 +217,7 @@ def program(origin, config, *, plan=None):
     if config.get("corner_feed") is not None:
         result["tool_geometry"]["corner_feed_mm_min"] = config["corner_feed"]
         result["tool_geometry"]["corner_zone_mm"] = plan["corner_zone_mm"]
+        result["tool_geometry"]["corner_distance_mm"] = plan["corner_zone_mm"]
     return result
 
 # ---------------------------------------------------------------------------

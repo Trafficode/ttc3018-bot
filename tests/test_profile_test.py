@@ -16,7 +16,8 @@ from unittest.mock import patch
 from monitor.cnc import Controller
 from monitor.compensation import height_at
 from monitor.jobs import WORD
-from monitor.profile_test import configuration, contour_moves, layout, preview, program
+from monitor.corner_feed import corner_moves
+from monitor.profile_test import configuration, layout, preview, program
 from monitor.profiles import check_cam_program
 from test_probes import Port
 
@@ -174,7 +175,8 @@ class ProfileTestTests(unittest.TestCase):
         for revision, options in (
             (original, {"passes": 1, "overlap_percent": 0}),
             ({**original, "depth": .12, "tip": .15, "angle": 45,
-              "feed": 30, "corner_feed": 15, "outline_feed": 45, "plunge": 5, "power": 900},
+              "feed": 30, "corner_feed": 15, "corner_distance_mm": .35,
+              "outline_feed": 45, "plunge": 5, "power": 900},
              {"passes": 2, "overlap_percent": 75})
         ):
             if snapshots:
@@ -193,12 +195,16 @@ class ProfileTestTests(unittest.TestCase):
             self.assertAlmostEqual(plan["diameter"], planned_width)
             self.assertEqual(plan["diameter_source"], "nominal")
             self.assertEqual(plan["settings"]["corner_feed"], revision.get("corner_feed"))
+            self.assertEqual(plan["corner_zone_mm"], revision.get("corner_distance_mm", .5))
             self.assertEqual(plan["outline_feed_mm_min"], revision.get("outline_feed", revision["feed"]))
             if revision.get("corner_feed"):
                 with self.assertRaisesRegex(ValueError, "wyłącznie parametrów profilu"):
                     self.action("profile_test_start", self.payload(
                         fixed_probe=True, corner_feed=25, **options))
                 self.assertEqual(len(self.cnc.port.writes), count)
+                with self.assertRaisesRegex(ValueError, "wyłącznie parametrów profilu"):
+                    self.action("profile_test_start", self.payload(
+                        fixed_probe=True, corner_distance_mm=1, **options))
                 with self.assertRaisesRegex(ValueError, "wyłącznie parametrów profilu"):
                     self.action("profile_test_start", self.payload(
                         fixed_probe=True, outline_feed=55, **options))
@@ -224,6 +230,7 @@ class ProfileTestTests(unittest.TestCase):
             if revision.get("corner_feed"):
                 feeds.append(revision["corner_feed"])
                 self.assertEqual(geometry["corner_feed_mm_min"], revision["corner_feed"])
+                self.assertEqual(geometry["corner_distance_mm"], revision["corner_distance_mm"])
             self.assertEqual(geometry["outline_feed_mm_min"], plan["outline_feed_mm_min"])
             if "outline_feed" in revision:
                 last_travel = max(index for index, code in enumerate(codes) if code.startswith("G0Z"))
@@ -242,14 +249,27 @@ class ProfileTestTests(unittest.TestCase):
         self.assertNotEqual(snapshots[0][1], snapshots[1][1])
 
     def test_corner_moves_cover_short_edges_and_split_long_edges_without_changing_path(self):
-        points = [(0, 0), (4, 0), (4, 1), (0, 1)]
+        points = [(0, 0), (4, 0), (4, 1), (0, 1), (0, 0)]
         original = [(4, 0, 50), (4, 1, 50), (0, 1, 50), (0, 0, 50)]
-        for corner_feed in (None, 50):
-            self.assertEqual(list(contour_moves(points, 50, corner_feed)), original)
-        self.assertEqual(list(contour_moves(points, 50, 25)), [
-            (.5, 0, 25), (3.5, 0, 50), (4, 0, 25), (4, 1, 25),
-            (3.5, 1, 25), (.5, 1, 50), (0, 1, 25), (0, 0, 25),
+        self.assertEqual(list(corner_moves(points, 50, None)), original)
+        self.assertEqual(list(corner_moves(points, 50, 25)), [
+            (3.5, 0, 50), (4, 0, 25), (4, .5, 50), (4, 1, 25),
+            (.5, 1, 50), (0, 1, 25), (0, .5, 50), (0, 0, 25),
         ])
+        self.assertEqual(list(corner_moves(points, 50, 25, 1.5)), [
+            (2.5, 0, 50), (4, 0, 25), (4, 1, 25),
+            (1.5, 1, 50), (0, 1, 25), (0, 0, 25),
+        ])
+
+    def test_profile_test_caps_an_entire_closed_arc(self):
+        config = {**configuration(self.store), "corner_feed": 15, "outline_enabled": False}
+        plan = layout(config)
+        circle = [(2 + .5 * math.cos(math.radians(degree)),
+                   2 + .5 * math.sin(math.radians(degree))) for degree in range(0, 360, 10)]
+        plan["shapes"] = [{**plan["shapes"][0], "paths": [circle]}]
+        cut = program((0, 0), config, plan=plan)
+        xy = [line["code"] for line in cut["lines"] if line["code"].startswith("G1X")]
+        self.assertEqual(xy, [f"G1X{x:.4f}Y{y:.4f}F15" for x, y in (*circle[1:], circle[0])])
 
     def test_same_settings_use_the_saved_calibrated_width_in_preview_and_cut(self):
         profile = self.store.create({
@@ -437,8 +457,9 @@ class ProfileTestTests(unittest.TestCase):
                 self.assertEqual(test["tool_geometry"]["passes"], 2)
 
     def test_coupon_uses_the_saved_schedule_and_stop_before_each_marked_pass(self):
-        cuts = [{"depth": .03, "feed": 35, "power": 400},
-                {"depth": .08, "feed": 85, "power": 700, "stop_before": True}]
+        cuts = [{"depth": .03, "feed": 35, "power": 400, "corner_feed": 9, "corner_distance_mm": .25},
+                {"depth": .08, "feed": 85, "power": 700, "stop_before": True,
+                 "corner_feed": 12, "corner_distance_mm": .6}]
         edge = [{"depth": .04, "feed": 25, "power": 300},
                 {"depth": .09, "feed": 45, "power": 500}]
         payload = {**self.store.active["conditions"], "source": "settings",
@@ -460,6 +481,11 @@ class ProfileTestTests(unittest.TestCase):
         self.assertEqual(estimates["variants"]["75"]["milling_motion"]["without_outline"]["entries"], 16)
         coupon = program([0, 0], config)
         self.assertEqual(coupon["tool_geometry"]["cut_passes"], cuts)
+        for mark, following, row in zip(coupon["pass_starts"], coupon["pass_starts"][1:], cuts):
+            feeds = {float(dict(WORD.findall(move["code"]))["F"])
+                     for move in coupon["lines"][mark["index"]:following["index"]]
+                     if move["code"].startswith("G1X")}
+            self.assertEqual(feeds, {row["feed"], row["corner_feed"]})
         self.assertEqual(with_outline["stops"], 1)
         self.assertEqual([(mark["kind"], mark["number"]) for mark in coupon["pass_starts"] if mark["stop"]],
                          [("isolation", 2)])

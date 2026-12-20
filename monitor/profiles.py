@@ -12,12 +12,14 @@ import math
 import secrets
 from datetime import datetime, timezone
 
+from monitor.corner_feed import DEFAULT_CORNER_DISTANCE
 from monitor.jobs import WORD, parse_program
 
 
 CONDITIONS = ("tip", "angle", "feed", "plunge", "power")
 OPTIONAL_FEEDS = ("corner_feed", "outline_feed")
 OUTLINE_SETTINGS = ("outline_power", "outline_depth")
+MOTION_KEYS = ("acceleration", "junction_deviation")
 CONDITION_LIMITS = {"tip": (.01, .5), "angle": (10, 90), "feed": (1, 300),
                     "plunge": (1, 100), "power": (1, 1000)}
 GROOVE_AGREEMENT_MM = .02
@@ -136,6 +138,7 @@ def groove_evidence(profile):
     """Bind the operator's measurement to all calibration inputs, not a name."""
     return {"depth": profile["depth"], "conditions": profile["conditions"],
             **({"cut_passes": profile["cut_passes"]} if "cut_passes" in profile else {}),
+            **({"motion": profile["motion"]} if "motion" in profile else {}),
             "samples": [{**({"groove_measurement": row["groove_measurement"]}
                             if "groove_measurement" in row else {}),
                          **({"calibration_method": row["calibration_method"]}
@@ -148,6 +151,8 @@ def groove_evidence(profile):
                             if "strip_orientation" in row else {}),
                          **({"corner_feed_mm_min": row["geometry"]["corner_feed_mm_min"]}
                             if "corner_feed_mm_min" in row["geometry"] else {}),
+                         **({"corner_distance_mm": row["geometry"]["corner_distance_mm"]}
+                            if "corner_distance_mm" in row["geometry"] else {}),
                          **({"depth_passes": row["geometry"]["depth_passes"]}
                             if "depth_passes" in row["geometry"] else {}),
                          **({"manual_geometry": {
@@ -230,11 +235,22 @@ def depth_levels(depth, passes=1):
 
 
 def cut_schedule(profile):
-    if "cut_passes" in profile:
-        return profile["cut_passes"]
     conditions = profile["conditions"]
-    return [{"depth": depth, "feed": conditions["feed"], "power": conditions["power"]}
-            for depth in depth_levels(profile["depth"], profile.get("depth_passes", 1))]
+    rows = profile.get("cut_passes")
+    if rows is None:
+        rows = [{"depth": depth, "feed": conditions["feed"], "power": conditions["power"]}
+                for depth in depth_levels(profile["depth"], profile.get("depth_passes", 1))]
+    schedule = []
+    for row in rows:
+        limit = row.get("corner_feed", profile.get("corner_feed"))
+        schedule.append({
+            **row,
+            **({"corner_feed": min(limit, row["feed"]),
+                "corner_distance_mm": row.get("corner_distance_mm", profile.get(
+                    "corner_distance_mm", DEFAULT_CORNER_DISTANCE))}
+               if limit is not None else {}),
+        })
+    return schedule
 
 
 def v_outline_schedule(profile, *, test=False):
@@ -244,6 +260,29 @@ def v_outline_schedule(profile, *, test=False):
         return []
     depth, feed, power = v_outline_parameters(profile)
     return [{"depth": depth, "feed": feed, "power": power}]
+
+
+def validate_motion(settings):
+    acceleration = settings.get("acceleration")
+    if acceleration is not None and (type(acceleration) is not int or not 1 <= acceleration <= 10):
+        raise ValueError("Przyspieszanie i hamowanie: wybierz 1–10 mm/s².")
+    junction = settings.get("junction_deviation")
+    if junction is not None and (
+        not finite(junction) or junction not in (step / 1000 for step in range(1, 11))
+    ):
+        raise ValueError("Przejazd przez narożniki: wybierz 0,001–0,010 mm co 0,001 mm.")
+    return {key: settings[key] for key in MOTION_KEYS if settings.get(key) is not None}
+
+
+def shared_motion(profile):
+    if "motion" in profile:
+        return profile["motion"]
+    cuts = profile.get("cut_passes") or [{}]
+    legacy = [*cuts, *v_outline_schedule(profile)]
+    values = {tuple(row.get(key) for key in MOTION_KEYS) for row in legacy}
+    if len(values) != 1:
+        raise ValueError("Profil ma różne nastawy dynamiki. Ustaw wspólne wartości w Profilach przed startem SD.")
+    return {key: value for key, value in zip(MOTION_KEYS, values.pop()) if value is not None}
 
 
 def validate_schedule(rows, *, optional=False):
@@ -256,21 +295,24 @@ def validate_schedule(rows, *, optional=False):
         stop = row.get("stop_before", False)
         if type(stop) is not bool:
             raise ValueError("Niepoprawne ustawienie zatrzymania przed przejazdem.")
-        acceleration = row.get("acceleration")
-        if acceleration is not None and (type(acceleration) is not int or not 1 <= acceleration <= 10):
-            raise ValueError("Przyspieszanie i hamowanie: wybierz 1–10 mm/s².")
-        junction = row.get("junction_deviation")
-        if junction is not None and (
-            not finite(junction) or junction not in (step / 1000 for step in range(1, 11))
-        ):
-            raise ValueError("Przejazd przez narożniki: wybierz 0,001–0,010 mm co 0,001 mm.")
+        motion = validate_motion(row)
+        feed = number_in_range(row.get("feed"), "Posuw XY", 1, 300)
+        corners = {}
+        if not optional:
+            if "corner_feed" in row:
+                limit = row["corner_feed"]
+                validate_corner_feed(limit, feed)
+                corners["corner_feed"] = None if limit is None else float(limit)
+            if "corner_distance_mm" in row:
+                corners["corner_distance_mm"] = number_in_range(
+                    row["corner_distance_mm"], "Odległość przed zakrętem lub łukiem", .05, 5)
         result.append({
             "depth": round(number_in_range(row.get("depth"), "Głębokość przejazdu", .001, .3), 5),
-            "feed": number_in_range(row.get("feed"), "Posuw XY", 1, 300),
+            "feed": feed,
             "power": number_in_range(row.get("power"), "Obroty wrzeciona", 1, 1000),
             **({"stop_before": True} if stop else {}),
-            **({"acceleration": acceleration} if acceleration is not None else {}),
-            **({"junction_deviation": junction} if junction is not None else {}),
+            **motion,
+            **corners,
         })
     if result and (result[-1]["depth"] < .01 or any(
         a["depth"] > b["depth"] for a, b in zip(result, result[1:])
@@ -287,8 +329,19 @@ def profile_settings(payload):
         raise ValueError("Niepoprawna nazwa profilu.")
     schedule = validate_schedule(payload["cut_passes"]) if payload.get("cut_passes") is not None else None
     outline = validate_schedule(payload["outline_passes"], optional=True) if "outline_passes" in payload else None
+    motion = None
+    if "motion" in payload:
+        motion = payload["motion"]
+        if not isinstance(motion, dict) or motion.keys() - set(MOTION_KEYS):
+            raise ValueError("Niepoprawne wspólne ustawienia dynamiki.")
+        motion = validate_motion(motion)
+        for rows in (schedule, outline):
+            for row in rows or ():
+                for key in MOTION_KEYS:
+                    row.pop(key, None)
     if schedule:
-        payload = {**payload, **schedule[-1], "depth_passes": len(schedule)}
+        payload = {**payload, **{key: schedule[-1][key] for key in ("depth", "feed", "power")},
+                   "depth_passes": len(schedule)}
     if outline is not None:
         payload = {**payload, **{f"outline_{key}": outline[-1][key] if outline else None
                                   for key in ("depth", "feed", "power")}}
@@ -302,8 +355,13 @@ def profile_settings(payload):
     validate_outline_feed(outline_feed)
     depth_passes = validate_depth_passes(payload.get("depth_passes", 1))
     result = {"name": name.strip(), "depth": float(depth), "conditions": conditions}
+    if motion is not None:
+        result["motion"] = motion
     if corner_feed is not None:
         result["corner_feed"] = float(corner_feed)
+    if payload.get("corner_distance_mm") is not None:
+        result["corner_distance_mm"] = number_in_range(
+            payload["corner_distance_mm"], "Odległość przed zakrętem", .05, 5)
     if outline_feed is not None:
         result["outline_feed"] = float(outline_feed)
     for key, low, high in (("outline_depth", .01, .3), ("outline_power", 1, 1000),
@@ -436,6 +494,9 @@ def check_cam_program(active, program, payload, *, kind="isolation"):
     cut_feeds = {conditions["feed"]}
     if active.get("outline_feed") is not None:
         cut_feeds.add(active["outline_feed"])
+    corner_feed = active.get("corner_feed") if kind == "isolation" else None
+    if corner_feed is not None:
+        cut_feeds.add(min(corner_feed, conditions["feed"]))
     if levels and abs(depth - levels[-1]) > 1e-6:
         raise ValueError("Zagłębienie NC nie odpowiada końcowej głębokości "
                          "profilu; wygeneruj CAM ponownie.")
@@ -480,7 +541,11 @@ def check_cam_program(active, program, payload, *, kind="isolation"):
             raise ValueError("Obroty przy zagłębieniu muszą odpowiadać przejazdowi.")
         level_above_surface = position["Z"] == target_z and (target_z or 0) > 0
         if motion == 1 and ("X" in axes or "Y" in axes) and not level_above_surface:
-            valid_cut = row and level == row["depth"] and feed == row["feed"] and power == row["power"] if explicit else feed in cut_feeds
+            if explicit:
+                valid_cut = row and level == row["depth"] and power == row["power"] and (
+                    feed == row["feed"] or (kind == "isolation" and feed == row.get("corner_feed")))
+            else:
+                valid_cut = feed in cut_feeds
             if not valid_cut or "Z" in axes:
                 raise ValueError("Profil wymaga zgodnego posuwu XY "
                                  "i pliku bez ramp XYZ.")
@@ -646,7 +711,8 @@ class ProfileStore:
             raise ValueError("Profil został zmieniony; odśwież ustawienia.")
         source = payload.get("source")
         if source == "settings":
-            optional = (*OPTIONAL_FEEDS, *OUTLINE_SETTINGS, "depth_passes", "cleanup_feed", "cut_passes")
+            optional = (*OPTIONAL_FEEDS, *OUTLINE_SETTINGS, "depth_passes", "cleanup_feed",
+                        "cut_passes", "corner_distance_mm")
             saved = profile_settings({**previous, **payload})
             profile = {**previous, **saved}
             for key in optional:
@@ -659,9 +725,27 @@ class ProfileStore:
                     profile.pop(key, None)
             if profile == previous:
                 return copy.deepcopy(previous)
+            previous_cuts = previous.get("cut_passes")
+            previous_motion = previous.get("motion")
+            if "motion" in profile and "motion" not in previous:
+                try:
+                    previous_motion = shared_motion(previous)
+                except ValueError:
+                    pass  # The operator chose new values for conflicting legacy settings.
+                if previous_cuts is not None:
+                    previous_cuts = [{key: value for key, value in row.items() if key not in MOTION_KEYS}
+                                     for row in previous_cuts]
             if any(previous.get(key) != profile.get(key)
-                   for key in ("depth", "conditions", "depth_passes", "cut_passes", "corner_feed")):
+                   for key in ("depth", "conditions", "depth_passes", "corner_feed")) or (
+                previous_cuts != profile.get("cut_passes") or previous_motion != profile.get("motion")
+            ) or (
+                previous.get("corner_distance_mm", DEFAULT_CORNER_DISTANCE)
+                != profile.get("corner_distance_mm", DEFAULT_CORNER_DISTANCE)
+            ):
                 profile.pop("groove_verification", None)
+            elif profile.get("groove_verification"):
+                profile["groove_verification"] = {
+                    **profile["groove_verification"], "evidence": groove_evidence(profile)}
         elif source in ("profile_test", "profile_measurement"):
             profile = self._with_profile_measurement(previous, payload)
         elif source == "clear_calibration":
@@ -675,6 +759,8 @@ class ProfileStore:
             profile = {**settings, "draft": True, "model": None, "observations": []}
         else:
             profile = self._build({**payload, "revision_of": previous["id"]})
+        # Retain old signed revisions intact. Drop the obsolete field on edit.
+        profile.pop("finishing_overlap_mm", None)
         profile["id"] = previous["id"]
         profile["revision"] = previous.get("revision", 1) + 1
         profile["fingerprint"] = fingerprint(profile)
@@ -724,9 +810,14 @@ class ProfileStore:
                                for width in PROFILE_STRIP_WIDTHS]}
         if "cut_passes" in previous:
             geometry["cut_passes"] = copy.deepcopy(previous["cut_passes"])
+        if "motion" in previous:
+            geometry["motion"] = copy.deepcopy(previous["motion"])
         for key in OPTIONAL_FEEDS:
             if key in previous:
                 geometry[f"{key}_mm_min"] = previous[key]
+        if "corner_feed" in previous:
+            geometry["corner_distance_mm"] = previous.get(
+                "corner_distance_mm", DEFAULT_CORNER_DISTANCE)
         return {**conditions, "depth": depth, "mode": "manual_calibration", "geometry": geometry}
 
     def _with_profile_measurement(self, previous, payload):
@@ -741,6 +832,8 @@ class ProfileStore:
             raise ValueError("Test używa innej liczby przejść w głąb.")
         if geometry.get("cut_passes") != previous.get("cut_passes"):
             raise ValueError("Test używa innej listy przejazdów.")
+        if geometry.get("motion") != previous.get("motion"):
+            raise ValueError("Test używa innych wspólnych ustawień dynamiki.")
         method = payload.get("calibration_method")
         legacy = not manual and "calibration_method" not in payload
         if not legacy and method not in ("strip", "groove"):
@@ -794,7 +887,8 @@ class ProfileStore:
         profile = {"name": previous["name"], **fit_profile([observation]),
                    "observations": [observation], "depth": trial["depth"]}
         profile.update({key: previous[key] for key in (*OPTIONAL_FEEDS, *OUTLINE_SETTINGS,
-                       "cleanup_feed", "cut_passes", "outline_passes")
+                       "cleanup_feed", "cut_passes", "outline_passes", "corner_distance_mm",
+                       "motion",)
                         if key in previous})
         if "depth_passes" in previous:
             profile["depth_passes"] = previous["depth_passes"]

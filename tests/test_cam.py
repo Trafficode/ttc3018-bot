@@ -9,6 +9,7 @@ import base64
 import copy
 import io
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -100,6 +101,66 @@ class GeometryTests(unittest.TestCase):
         self.directory = Path(self.temp.name)
         self.project = package(archive())["project"]
 
+    def ground_archive(self, *, witness=True, mode="/GND", tampered=False):
+        frame = gerber([[(.5, .5), (19.5, .5), (19.5, 19.5), (.5, 19.5), (.5, .5)]])
+        hole = gerber([[(4, 4), (16, 4), (16, 16), (4, 16), (4, 4)]])
+        pad = gerber([[(8, 8), (12, 8), (12, 12), (8, 12), (8, 8)]])
+        copper = (frame.split(b"M02")[0] + b"%LPC*%\nG36*" +
+                  hole.split(b"G36*")[1].split(b"M02")[0] +
+                  b"%LPD*%\nG36*" + pad.split(b"G36*")[1])
+        output = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(archive())) as source, zipfile.ZipFile(output, "w") as dest:
+            for name in source.namelist():
+                data = source.read(name)
+                if name.endswith((".gtl", ".gbl")):
+                    data = copper
+                elif name == "copper-plan.json":
+                    plan = json.loads(data)
+                    plan["settings"]["layer"] = self.project["side"]
+                    plan["isolationPolicy"] = {"version": 1, "simplifyMm": .004, "groundNet": mode}
+                    data = json.dumps(plan).encode()
+                elif name == "copper-readback.json" and witness:
+                    data = json.dumps({"findings": [], "groundPour": {
+                        "net": "/GND", "pointMm": [1, 10], "areaMm2": 217,
+                        "gerberSha256": "0"*64 if tampered else digest(copper)}}).encode()
+                dest.writestr(name, data)
+        return output.getvalue()
+
+    def test_only_outer_ground_is_omitted_on_both_sides_and_lane_counts(self):
+        for side in ("B.Cu", "F.Cu"):
+            self.project["side"] = side
+            for passes in (1, 2):
+                report, view, nc = generate(self.ground_archive(), self.project,
+                    profile(), 3, self.directory, isolation_passes=passes, allow_pad_trim=True)
+                self.assertIsNotNone(nc, report["checks"])
+                self.assertTrue(report["optimization"]["groundToEdge"])
+                self.assertGreater(report["optimization"]["beforeCommands"], report["commands"])
+                self.assertEqual(report["checks"]["protectedIslands"], 2)
+                self.assertEqual(report["checks"]["copperLossMm2"], 0)
+                self.assertTrue(all(3 < x < 17 for path in view["paths"] for x, _ in path))
+
+    def test_edge_preserved_without_matching_consent_and_readback(self):
+        for options in ({"mode": None}, {"mode": "VCC"}, {"witness": False}, {"tampered": True}):
+            report, view, nc = generate(self.ground_archive(**options), self.project,
+                                        profile(), 3, self.directory, allow_pad_trim=True)
+            self.assertIsNotNone(nc)
+            self.assertFalse(report["optimization"]["groundToEdge"])
+            self.assertLess(min(x for path in view["paths"] for x, _ in path), 1)
+
+    def test_simplification_keeps_fixed_ends_and_rejects_bad_candidate(self):
+        from monitor.cam_geometry import simplify_paths
+        path = [[2, 1], [3, 1.003], [4, 1]]
+        self.assertEqual(simplify_paths([path], .004), [[[2, 1], [4, 1]]])
+        self.assertEqual(simplify_paths([path], .002), [path])
+        with patch("monitor.cam_geometry.simplify_paths",
+                   return_value=[[[1, 1], [17, 3]]]):
+            report, _, nc = generate(self.ground_archive(), self.project, profile(),
+                                     3, self.directory, allow_pad_trim=True)
+        self.assertIsNotNone(nc)
+        self.assertEqual(report["commands"], report["optimization"]["beforeCommands"])
+        self.assertFalse(report["optimization"]["groundToEdge"])
+        self.assertEqual(report["optimization"]["simplifyMm"], 0)
+
     def test_informational_silkscreen_notices_allow_cam_but_other_findings_block(self):
         from monitor.cam_geometry import read_archive
         def revised(findings, issues=0, source_hash='a'*64):
@@ -131,6 +192,72 @@ class GeometryTests(unittest.TestCase):
         self.assertIn("M3 S1000", content)
         self.assertEqual(preview["bounds"], [0, 0, 20, 20])
         self.assertEqual(report["operations"]["drilling"], "not_prepared")
+
+    def test_production_caps_45_and_90_degree_approaches_at_each_depth(self):
+        tool = profile()
+        tool.update(corner_feed=25, corner_distance_mm=.75, cut_passes=[
+            {"depth": .04, "feed": 20, "power": 1000},
+            {"depth": .08, "feed": 60, "power": 1000},
+        ])
+        tool["fingerprint"] = fingerprint(tool)
+        path = [(0, 0), (1.5, 0), (2, 0), (3, 1), (3, 3), (4, 3)]
+        _, nc = emit_program([path], tool, 3)
+        codes = [line["code"] for line in nc["lines"]]
+        # 0.75 mm before the 45-degree turn is on the earlier collinear segment.
+        self.assertIn("G1X1.25000Y0.00000F60", codes)
+        self.assertIn("G1X1.50000Y0.00000F20", codes)
+        self.assertIn("G1X1.50000Y0.00000F25", codes)
+        self.assertIn("G1X2.00000Y0.00000F25", codes)
+        self.assertIn("G1X3.00000Y2.25000F60", codes)
+        self.assertIn("G1X3.00000Y3.00000F25", codes)
+        self.assertEqual(codes[-4], "G1X4.00000Y3.00000F60")
+
+    def test_production_caps_the_approach_and_every_chord_of_a_rounded_turn(self):
+        tool = profile()
+        tool.update(corner_feed=25, corner_distance_mm=1)
+        tool["fingerprint"] = fingerprint(tool)
+        arc = [(math.cos(math.radians(degree)), math.sin(math.radians(degree)))
+               for degree in range(0, 91, 10)]
+        _, nc = emit_program([[(1, -3), *arc, (-3, 1)]], tool, 3)
+        xy = [line["code"] for line in nc["lines"] if line["code"].startswith("G1X")]
+        self.assertEqual(xy, ["G1X1.00000Y-1.00000F60", *(
+            f"G1X{x:.5f}Y{y:.5f}F25" for x, y in arc), "G1X-3.00000Y1.00000F60"])
+
+    def test_production_caps_shallow_arcs_without_a_radius_limit(self):
+        tool = profile()
+        tool["corner_feed"] = 25
+        tool["fingerprint"] = fingerprint(tool)
+        arc = [(100 * math.sin(math.radians(step / 4)),
+                100 * (1 - math.cos(math.radians(step / 4)))) for step in range(12)]
+        _, nc = emit_program([arc], tool, 3)
+        xy = [line["code"] for line in nc["lines"] if line["code"].startswith("G1X")]
+        self.assertEqual(xy, [f"G1X{x:.5f}Y{y:.5f}F25" for x, y in arc[1:]])
+
+    def test_production_uses_each_pass_corner_settings_on_the_same_xy_path(self):
+        from monitor.jobs import parse_program
+        from monitor.profiles import check_cam_program
+
+        tool = profile()
+        tool.update(corner_feed=55, cut_passes=[
+            {"depth": .03, "feed": 40, "power": 1000, "corner_feed": 10, "corner_distance_mm": .25},
+            {"depth": .05, "feed": 50, "power": 1000, "corner_feed": 20, "corner_distance_mm": .75},
+            {"depth": .08, "feed": 60, "power": 1000, "corner_feed": None},
+        ])
+        tool["fingerprint"] = fingerprint(tool)
+        path = [(0, 0), (3, 0), (3, 3)]
+        content, nc = emit_program([path], tool, 3)
+        starts = [mark["index"] for mark in nc["pass_starts"]]
+        ends = starts[1:] + [len(nc["lines"])]
+        moves = [[line["code"] for line in nc["lines"][first:last] if line["code"].startswith("G1X")]
+                 for first, last in zip(starts, ends)]
+        self.assertEqual(moves, [
+            ["G1X2.25000Y0.00000F40", "G1X2.75000Y0.00000F40", "G1X3.00000Y0.00000F10", "G1X3.00000Y3.00000F40"],
+            ["G1X2.25000Y0.00000F50", "G1X2.75000Y0.00000F20", "G1X3.00000Y0.00000F20", "G1X3.00000Y3.00000F50"],
+            ["G1X2.25000Y0.00000F60", "G1X2.75000Y0.00000F60", "G1X3.00000Y0.00000F60", "G1X3.00000Y3.00000F60"],
+        ])
+        tampered = content.replace("Y0.00000 F10", "Y0.00000 F20", 1)
+        with self.assertRaisesRegex(ValueError, "posuwu XY"):
+            check_cam_program(tool, parse_program("wrong-pass-feed.nc", tampered), {})
 
     def test_too_narrow_gap_returns_location_and_no_program(self):
         report, preview, content = generate(
@@ -379,6 +506,47 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(content, old)
         self.assertIsNone(candidate["padTrimReview"])
         self.assertEqual(preview["removedCopper"], [])
+
+    def test_route_shortens_lifts_without_changing_cuts_or_lane_boundaries(self):
+        from monitor.cam_geometry import order_isolation_paths
+        from copy import deepcopy
+        loops = [[[0, y], [1, y], [1, y + 1], [0, y]] for y in (0, 25, 2, 20, 7, 30)]
+        loops.insert(3, [[1, 15], [2, 16], [3, 17]])
+        original = deepcopy(loops)
+        route = order_isolation_paths(loops)
+        self.assertEqual(loops, original)
+        self.assertCountEqual(route, original)
+        self.assertEqual(route[0], loops[0])
+        self.assertEqual(route[-1], loops[-1])
+        self.assertEqual(route, order_isolation_paths(loops))
+        for cost in (math.dist, lambda p, q: abs(p[1]-q[1])):
+            def length(seq):
+                return sum(cost(a[-1], b[0]) for a, b in zip(seq, seq[1:]))
+            self.assertLess(length(route), length(loops))
+        self.assertEqual(order_isolation_paths([]), [])
+        self.assertCountEqual(order_isolation_paths(loops * 20), loops * 20)
+
+    def test_legacy_overlap_has_no_effect_on_either_lane(self):
+        primary = None
+        for lanes in (1, 2):
+            for distance in (None, 0, .2, .33):
+                tool = profile()
+                if distance is not None:
+                    tool["finishing_overlap_mm"] = distance
+                    tool["fingerprint"] = fingerprint(tool)
+                report, preview, nc = generate(archive(), self.project, tool, 3,
+                    self.directory, isolation_passes=lanes)
+                self.assertIsNotNone(nc, report["checks"])
+                self.assertNotIn("finishingOverlapMm", report["isolation"])
+                self.assertEqual(len(preview["paths"]), lanes * 2)
+                if distance is None:
+                    base = preview["paths"]
+                    if lanes == 1:
+                        primary = base
+                self.assertEqual(preview["paths"], base)
+                self.assertEqual(preview["paths"][:2], primary)
+                for path in preview["paths"]:
+                    self.assertEqual(path[0], path[-1])
 
     def test_trim_merges_nearly_coincident_edges_into_one_continuous_cut(self):
         from monitor.cam_geometry import emitted_paths, merge_trim_boundaries

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 
 def process_request(handler):
-    """Handle bounded profile reads/saves with the normal operator token."""
+    """Handle profile edits with the normal operator token."""
     path = urlsplit(handler.path).path
     if not path.startswith("/api/pcb-profiles"):
         return False
@@ -32,7 +32,7 @@ def process_request(handler):
             respond(200, store.status())
             return True
         if handler.command != "POST" or path not in (
-            "/api/pcb-profiles/save", "/api/pcb-profiles/select"
+            "/api/pcb-profiles/save", "/api/pcb-profiles/select", "/api/pcb-profiles/delete"
         ):
             respond(404, {"error": "Nieznana operacja profilu PCB."})
             return True
@@ -56,7 +56,12 @@ def process_request(handler):
                 "calibration", {}).get("job", {}).get("state") in (
                     "running", "paused", "pausing", "draining", "resuming"):
                 raise ValueError("Zakończ aktywną obróbkę lub pomiar.")
-            if path.endswith("/save"):
+            if path.endswith("/delete"):
+                if (any((status.get(key) or {}).get("active") for key in ("project_cycle", "project_sd"))
+                        or ((status.get("calibration") or {}).get("cycle") or {}).get("active")):
+                    raise ValueError("Zakończ aktywny etap przed usunięciem profilu.")
+                respond(200, store.delete(payload))
+            elif path.endswith("/save"):
                 selected = status.get("calibration_profiles", {}).get(
                     "selected", {})
                 respond(200, store.save(payload, selected))

@@ -31,7 +31,8 @@ def implementation_hashes():
     return {name: digest((ROOT / "monitor" / name).read_bytes())
             for name in ("cam_geometry.py", "cam_worker.py", "jobs.py",
                          "profiles.py", "pcb_flow.py", "project_bundle.py",
-                         "isolation.py", "milling_time.py", "pass_parking.py")}
+                         "isolation.py", "milling_time.py", "pass_parking.py",
+                         "corner_feed.py")}
 
 
 def write_json(filename, value):
