@@ -1,4 +1,4 @@
-"""Persistent workstation limits for Z probing, independent of the controller."""
+"""Persistent workstation limits for Z probing and compensation."""
 
 import hashlib
 import json
@@ -7,10 +7,17 @@ import tempfile
 from pathlib import Path
 
 
+COMPENSATION_DEFAULTS = {
+    "z_comp_min_segment_mm": 0.0, "z_comp_tolerance_percent": 10.0,
+    "z_comp_min_tolerance_mm": 0.0, "z_comp_max_tolerance_mm": .005,
+}
+PROBE_MOTION_FIELDS = ("max_descent_mm", "xy_feed_mm_min", "travel_clearance_mm", "z_feed_mm_min")
 DEFAULTS = {"max_descent_mm": 10.0, "xy_feed_mm_min": 100,
             "travel_clearance_mm": 3.0, "z_feed_mm_min": 20,
-            "tcp_auto_reconnect": True, "tcp_auto_resume": False}
-ADDED_FIELDS = ("travel_clearance_mm", "z_feed_mm_min", "tcp_auto_reconnect", "tcp_auto_resume")
+            "tcp_auto_reconnect": True, "tcp_auto_resume": False,
+            **COMPENSATION_DEFAULTS}
+ADDED_FIELDS = ("travel_clearance_mm", "z_feed_mm_min", "tcp_auto_reconnect", "tcp_auto_resume",
+                *COMPENSATION_DEFAULTS)
 
 
 def bounded_settings(data):
@@ -29,9 +36,22 @@ def bounded_settings(data):
     resume = data.get("tcp_auto_resume", False)
     if type(reconnect) is not bool or type(resume) is not bool:
         raise ValueError("Niepoprawne ustawienia automatycznego połączenia lub wznowienia.")
+    compensation = {}
+    for key, low, high, error in (
+        ("z_comp_min_segment_mm", 0, 10, "Minimalna długość odcinka: zakres 0–10 mm."),
+        ("z_comp_tolerance_percent", .1, 100, "Tolerancja względem głębokości: zakres 0,1–100%."),
+        ("z_comp_min_tolerance_mm", 0, .020, "Minimalna tolerancja Z: zakres 0–0,020 mm."),
+        ("z_comp_max_tolerance_mm", .0001, .020, "Maksymalna tolerancja Z: zakres 0,0001–0,020 mm."),
+    ):
+        value = data.get(key, COMPENSATION_DEFAULTS[key])
+        if type(value) not in (int, float) or not low <= value <= high:
+            raise ValueError(error)
+        compensation[key] = float(value)
+    if compensation["z_comp_min_tolerance_mm"] > compensation["z_comp_max_tolerance_mm"]:
+        raise ValueError("Minimalna tolerancja Z nie może przekraczać maksymalnej.")
     return {"max_descent_mm": float(distance), "xy_feed_mm_min": feed,
             "travel_clearance_mm": round(float(clearance), 4), "z_feed_mm_min": z_feed,
-            "tcp_auto_reconnect": reconnect, "tcp_auto_resume": reconnect and resume}
+            "tcp_auto_reconnect": reconnect, "tcp_auto_resume": reconnect and resume, **compensation}
 
 
 class ProbeSettings:

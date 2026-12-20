@@ -9,7 +9,7 @@ from monitor.isolation_recovery import checkpoint_execution
 from monitor.jobs import parse_program
 from monitor.pass_motion import PassMotion
 from monitor.pass_parking import prepare_passes
-from monitor.profiles import validate_schedule
+from monitor.profiles import profile_settings, shared_motion, validate_schedule
 
 
 class SettingsPort(StreamPort):
@@ -66,6 +66,19 @@ class PassMotionTests(unittest.TestCase):
         self.assertEqual([line["pass_motion"] for line in boundaries], [{"acceleration": 2}, {}])
         self.assertTrue(all(line["code"] == "G4P0.001" for line in boundaries))
         self.assertIs(prepare_passes(source, source, None, None, (0, 0)), source)
+
+    def test_shared_motion_applies_once_and_legacy_conflicts_require_a_choice(self):
+        row = {"depth": .05, "feed": 100, "power": 300, "acceleration": 2}
+        self.assertEqual(shared_motion({"cut_passes": [row, row]}), {"acceleration": 2})
+        with self.assertRaisesRegex(ValueError, "wspólne"):
+            shared_motion({"cut_passes": [row, {**row, "acceleration": 3}]})
+        profile = profile_settings({"name": "V", "tip": .1, "angle": 30, "plunge": 30,
+                                    "cut_passes": [row, row], "motion": {"junction_deviation": .005}})
+        self.assertNotIn("acceleration", profile["cut_passes"][0])
+        source = parse_program("sample.nc", PROGRAM)
+        execution = prepare_passes(source, source, None, None, (0, 0), profile)
+        self.assertEqual([line["pass_motion"] for line in execution["lines"] if "pass_motion" in line],
+                         [{"junction_deviation": .005}])
 
     def test_checkpoint_inside_pass_reapplies_the_pass_settings(self):
         program = parse_program("sample.nc", PROGRAM.replace("G1 X1", "G1 X1 Y0 F100"))

@@ -6,9 +6,17 @@
 """Build a separate validated execution stream; never mutate an upload."""
 
 import copy
+from functools import lru_cache
 import math
 
-from monitor.jobs import WORD, parse_program
+from monitor.jobs import MAX_PROGRAM_COMMANDS, WORD, parse_program
+from monitor.probe_settings import COMPENSATION_DEFAULTS
+
+
+def grid_contains(area, x, y):
+    """Include the same rounding allowance for planning and interpolation."""
+    return (area["X"][0] - .0001 <= x <= area["X"][1] + .0001
+            and area["Y"][0] - .0001 <= y <= area["Y"][1] + .0001)
 
 
 def height_at(surface, x, y):
@@ -18,9 +26,7 @@ def height_at(surface, x, y):
 
         return five_height(surface, x, y)
     area = surface.area
-    if not area["X"][0] - 0.0001 <= x <= area["X"][1] + 0.0001 or not (
-        area["Y"][0] - 0.0001 <= y <= area["Y"][1] + 0.0001
-    ):
+    if not grid_contains(area, x, y):
         raise ValueError("Ruch poza zmierzoną mapą; kompensacja zablokowana.")
     u = (x - area["X"][0]) / (area["X"][1] - area["X"][0])
     v = (y - area["Y"][0]) / (area["Y"][1] - area["Y"][0])
@@ -29,7 +35,10 @@ def height_at(surface, x, y):
     column = min(int(u), surface.columns - 2)
     row = min(int(v), surface.rows - 2)
     a, b = u - column, v - row
-    # Samples arrive in serpentine order; index explicitly by grid cell.
+    # A separate parking touch precedes the serpentine grid. It contributes
+    # to travel clearance, but never changes the lattice or its heights.
+    first = 1 if surface.samples[0].get("parking") else 0
+
     def cell(r, c):
         index = c if r % 2 == 0 else surface.columns - 1 - c
         index = r * surface.columns + index
@@ -37,10 +46,10 @@ def height_at(surface, x, y):
             if index == 4:
                 # Outline cutting stays on the measured boundary. This virtual
                 # centre only completes the interpolation lattice, not a probe.
-                return sum(surface.samples[i]["z"] for i in (1, 3, 4, 6))/4
+                return sum(surface.samples[first + i]["z"] for i in (1, 3, 4, 6))/4
             if index > 4:
                 index -= 1
-        return surface.samples[index]["z"]
+        return surface.samples[first + index]["z"]
     return ((1 - a) * (1 - b) * cell(row, column)
             + a * (1 - b) * cell(row, column + 1)
             + (1 - a) * b * cell(row + 1, column)
@@ -68,6 +77,131 @@ def live_offset(replies):
     return result
 
 
+def straight_cut_runs(program):
+    """Keep the geometry, feed changes and CAM boundaries of straight XY cuts."""
+    boundaries = {mark["index"] for mark in program.get("pass_starts", ())}
+    boundaries.add(program.get("v_outline_start"))
+    position = {}
+    feed = None
+    pending = None
+    for index, line in enumerate(program["lines"]):
+        tokens = WORD.findall(line["code"])
+        words = dict(tokens)
+        start = position
+        position = {**start, **{axis: float(words[axis]) for axis in "XYZ" if axis in words}}
+        if "F" in words:
+            feed = words["F"]
+        if (words.get("G") == "1" and len(words) == len(tokens)
+                and not words.keys() - {"G", "F", "X", "Y"}
+                and {"X", "Y", "Z"} <= start.keys() and start["Z"] < 0 and feed is not None):
+            dx = position["X"] - start["X"]
+            dy = position["Y"] - start["Y"]
+            if dx or dy:
+                if pending and index not in boundaries:
+                    old_line, old_feed, vx, vy = pending
+                    if (float(feed) == float(old_feed) and vx * dx + vy * dy > 0
+                            and abs(vx * dy - vy * dx) < 1e-12):
+                        pending = ({**old_line, "code": f"G1X{position['X']:.5f}Y{position['Y']:.5f}F{old_feed}"},
+                                   old_feed, vx, vy)
+                        continue
+                if pending:
+                    yield pending[0]
+                pending = (line, feed, dx, dy)
+                continue
+        if pending:
+            yield pending[0]
+            pending = None
+        yield line
+    if pending:
+        yield pending[0]
+
+
+def straight_cut_points(surface, start, target, settings=COMPENSATION_DEFAULTS):
+    """Limit error against the bilinear Z map, including between grid crossings."""
+    depth = target["Z"]
+    tolerance = min(settings["z_comp_max_tolerance_mm"], max(
+        settings["z_comp_min_tolerance_mm"], abs(depth) * settings["z_comp_tolerance_percent"] / 100))
+    minimum = settings["z_comp_min_segment_mm"]
+    if minimum:
+        minimum = max(minimum, .0001)  # Smallest nonzero XY move at NC precision.
+
+    def point(fraction):
+        return tuple(round(start[axis] + (target[axis] - start[axis]) * fraction, 4)
+                     for axis in "XY")
+
+    def chord(left, right):
+        # Check the chord at the actual NC coordinate precision.
+        xy0, xy1 = point(left), point(right)
+        z0, z1 = (round(depth + height_at(surface, *xy), 4) for xy in (xy0, xy1))
+        breaks = [0.0, 1.0]
+        for axis, count, a, b in zip("XY", (surface.columns, surface.rows), xy0, xy1):
+            if a == b:
+                continue
+            low, high = surface.area[axis]
+            for index in range(count):
+                crossing = (low + (high - low) * index / (count - 1) - a) / (b - a)
+                if 0 < crossing < 1:
+                    breaks.append(crossing)
+        breaks.sort()
+
+        def error(t):
+            x, y = (a + (b - a) * t for a, b in zip(xy0, xy1))
+            return depth + height_at(surface, x, y) - (z0 + (z1 - z0) * t)
+
+        worst_error, worst_at = 0, .5
+        for a, b in zip(breaks, breaks[1:]):
+            e0, e1, middle = error(a), error(b), error((a + b) / 2)
+            # The map restricted to a line in one cell is quadratic.
+            quadratic = 2 * (e0 + e1 - 2 * middle)
+            linear = e1 - e0 - quadratic
+            peak = -linear / (2 * quadratic) if quadratic else 0
+            samples = [(abs(e0), a), (abs(e1), b)]
+            if 0 < peak < 1:
+                samples.append((abs(e0 + peak * (linear + peak * quadratic)), a + (b - a) * peak))
+            worst_error, worst_at = max((worst_error, worst_at), *samples)
+        end = {"X": xy1[0], "Y": xy1[1], "Z": z1}
+        return end, worst_error, left + (right - left) * worst_at
+
+    @lru_cache(maxsize=512)
+    def split(left, right, level=0):
+        end, error, peak = chord(left, right)
+        if error <= tolerance + 1e-9:
+            return (end,)
+        if peak == left or peak == right:
+            return None  # Splitting cannot change the rounded Z of a fixed endpoint.
+        xy0, xy1 = point(left), point(right)
+        if level == 20 or xy0 == xy1:
+            return None
+        midpoint = (left + right) / 2
+        candidates = [midpoint]
+        if minimum:
+            length = math.dist(xy0, xy1)
+            parts = math.floor((length + 1e-9) / minimum)
+            if parts < 2:
+                return None
+            margin = (right - left) * minimum / length
+            # Try the largest-error location and an even distribution across
+            # the number of segments that can still fit.
+            candidates.extend((min(right - margin, max(left + margin, peak)),
+                               left + (right - left) * (parts // 2) / parts))
+        for at in dict.fromkeys(candidates):
+            if minimum and min(math.dist(xy0, point(at)), math.dist(point(at), xy1)) + 1e-9 < minimum:
+                continue
+            first = split(left, at, level + 1)
+            if first is not None:
+                second = split(at, right, level + 1)
+                if second is not None:
+                    return first + second
+        return None
+
+    points = split(0, 1)
+    if points is None:
+        if minimum:
+            raise ValueError("Nie udało się podzielić ruchu. Zmniejsz minimalną długość odcinka lub zwiększ tolerancję Z w Ustawieniach.")
+        raise ValueError("Dokładność współrzędnych NC nie pozwala zachować tolerancji Z.")
+    yield from points
+
+
 def compensate_program(program, surface, approach_mm=None, travel=None, *, preserve_clearance=False):
     """Prepare an execution copy using the measured surface and travel limits."""
     if surface is not None and (
@@ -84,6 +218,9 @@ def compensate_program(program, surface, approach_mm=None, travel=None, *, prese
     restore_feed = False
     rapid_z = None
     clearance = travel["travel_clearance_mm"] if travel is not None else None
+    merge_cuts = (surface is not None and getattr(surface, "kind", None) != "calibration"
+                  and (program.get("pcb_flow") or {}).get("kind") == "isolation")
+    compensation = {**COMPENSATION_DEFAULTS, **(travel or {})}
     raised = 0
     if surface is not None:
         raised = max(0, max(sample["z"] for sample in surface.samples))
@@ -98,10 +235,11 @@ def compensate_program(program, surface, approach_mm=None, travel=None, *, prese
     def append(code, source):
         lines.append(code)
         sources.append(source)
-        if len(lines) > 20000:
-            raise ValueError("Kompensacja przekracza limit 20000 poleceń.")
+        if len(lines) > MAX_PROGRAM_COMMANDS:
+            raise ValueError(f"Kompensacja przekracza limit {MAX_PROGRAM_COMMANDS} poleceń.")
 
-    for original in program["lines"]:
+    input_lines = straight_cut_runs(program) if merge_cuts else program["lines"]
+    for original in input_lines:
         words = WORD.findall(original["code"])
         axes = {letter: float(value) for letter, value in words
                 if letter in "XYZ"}
@@ -184,13 +322,20 @@ def compensate_program(program, surface, approach_mm=None, travel=None, *, prese
                        source)
             length = math.hypot(target["X"] - position["X"],
                                 target["Y"] - position["Y"])
+            if merge_cuts and length and position["Z"] == target["Z"] < 0 and prefix in ("", f"F{source_feed}"):
+                for step, point in enumerate(straight_cut_points(surface, position, target, compensation)):
+                    append((prefix if step == 0 else "") + "G1" + "".join(
+                        f"{axis}{value:.4f}" for axis, value in point.items()), source)
+                position = target
+                continue
             count = max(1, math.ceil(length / spacing))
-            if len(lines) + count > 20000:
-                raise ValueError("Za dużo odcinków kompensacji.")
+            if len(lines) + count > MAX_PROGRAM_COMMANDS:
+                raise ValueError(f"Kompensacja przekracza limit {MAX_PROGRAM_COMMANDS} poleceń.")
             for step in range(1, count + 1):
                 point = {axis: position[axis] + (target[axis] - position[axis])
                          * step / count for axis in "XYZ"}
-                point["Z"] += height_at(surface, point["X"], point["Y"])
+                xy = (point["X"], point["Y"])
+                point["Z"] += height_at(surface, *(tuple(round(value, 4) for value in xy) if merge_cuts else xy))
                 code = (prefix if step == 1 else "") + "G1" + "".join(
                     f"{axis}{value:.4f}" for axis, value in point.items()
                 )

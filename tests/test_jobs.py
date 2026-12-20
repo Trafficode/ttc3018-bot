@@ -85,6 +85,16 @@ class ProgramTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_program(name, content)
 
+    def test_command_limit_accepts_60000_and_rejects_the_next_command(self):
+        setup = PROGRAM.removesuffix("M5\nM30")
+        end = "M5\nM30"
+        filler = "G4P0.001\n"
+        count = 60_000 - len(PROGRAM.splitlines())
+        content = setup + filler * count + end
+        self.assertEqual(len(parse_program("large.nc", content)["lines"]), 60_000)
+        with self.assertRaisesRegex(ValueError, "Limit: 60000 poleceń"):
+            parse_program("large.nc", setup + filler * (count + 1) + end)
+
     def test_load_without_usb_and_start_confirmation(self):
         cnc = Controller()
         cnc.action("job_load", {"name": "sample.nc", "content": PROGRAM})

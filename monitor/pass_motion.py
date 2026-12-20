@@ -13,6 +13,13 @@ IDENTITY_SETTINGS = tuple(f"${group + axis}" for group in (100, 110, 130) for ax
 SETTING = re.compile(r"(\$[0-9]+)=([0-9]+(?:\.[0-9]+)?)")
 
 
+def controller_identity(info, values=None):
+    if values is None:
+        values = {match[1]: match[2] for line in info if (match := SETTING.fullmatch(line))}
+    build = [line for line in info if line.startswith(("[VER:", "[OPT:"))]
+    return [*build, *(values.get(key) for key in IDENTITY_SETTINGS)]
+
+
 class PassMotion:
     def __init__(self, path):
         self.path = path
@@ -66,8 +73,7 @@ class PassMotion:
         values = {match[1]: match[2] for line in lines if (match := SETTING.fullmatch(line))}
         if any(key not in values for key in PARAMETERS):
             raise RuntimeError("Sterownik nie zwrócił wszystkich nastaw dynamiki ruchu.")
-        build = [line for line in controller.info if line.startswith(("[VER:", "[OPT:"))]
-        identity = [*build, *(values.get(key) for key in IDENTITY_SETTINGS)]
+        identity = controller_identity(controller.info, values)
         controller.info = [line for line in controller.info if not line.startswith("$")] + lines
         return {key: values[key] for key in PARAMETERS}, identity
 

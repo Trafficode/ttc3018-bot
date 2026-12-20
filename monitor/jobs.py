@@ -13,6 +13,7 @@ import threading
 import time
 
 MAX_FILE_BYTES = 1024 * 1024
+MAX_PROGRAM_COMMANDS = 60_000
 ACTIVE = {"running", "draining", "pausing", "paused", "resuming"}
 WORD = re.compile(r"([A-Z])([+-]?(?:\d+(?:\.\d*)?|\.\d+))")
 G_CODES = {0, 1, 4, 17, 21, 40, 49, 54, 80, 90, 94}
@@ -171,8 +172,8 @@ def parse_program(name, content):
             raise ValueError(f"Linia {number}: maksymalnie 78 znaków.")
         if normalized:
             lines.append({"source_line": number, "code": normalized})
-        if len(lines) > 20000:
-            raise ValueError("Limit: 20000 poleceń.")
+        if len(lines) > MAX_PROGRAM_COMMANDS:
+            raise ValueError(f"Limit: {MAX_PROGRAM_COMMANDS} poleceń.")
     if first_move or point["X"] is None or point["Y"] is None:
         raise ValueError("Plik musi zawierać ruch Z i XY.")
     if spindle_on or not any(line["code"] == "M5" for line in lines):

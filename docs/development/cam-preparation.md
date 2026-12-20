@@ -65,10 +65,57 @@ before and after line simplification. This removes duplicate and near-coincident
 edges that would otherwise cause repeated very short cuts with a fresh plunge.
 The emitted program still has to pass the same copper and isolation checks.
 
-At branches, the joined paths use the minimum number of continuous trails
-that traverse each segment once. The traversal prefers straighter local
-continuations. Disconnected contours and the outward widening pass remain
-separate. No cuts are added between branches or repeated to reduce entries.
+At branches, the base paths use the minimum number of continuous trails
+and prefer straight continuations. Disconnected contours and the outward
+widening pass remain separate.
+
+## Validated isolation reductions
+
+The worker first computes and checks the ordinary isolation program. It
+tries a second simplification of up to 0.004 mm, then half that tolerance,
+then the original contours. Each retained path keeps its start, end and
+direction. Only candidates with fewer commands and no increase in estimated
+fixed cutting time qualify. The independent check uses the rounded NC moves,
+the measured cutter width, the original copper and the remaining stock.
+It rejects shorts, split lands, new copper loss above the area tolerance and
+increased inaccessible boundary length beyond the 0.005 mm numerical budget.
+Boards that already require copper removal keep their original approval flow.
+
+For a TTC package with explicit ground permission and a matching Gerber
+readback, the worker can omit one closed loop surrounding the outer GND
+pour. The verified point and area must identify a single component whose
+outer ring covers at least 85% of the board area. Only its exterior is
+exempted from boundary coverage. The complete board edge must belong to
+that ground component after cutting. Inner holes, other lands and thermal
+reliefs remain subject to the isolation checks. Widening skips the matching
+outer shell and still checks the full two-lane result. An explicit V-score
+keeps its existing behavior. The final mechanical outline is unchanged.
+
+Older versioned Tractor packages can simplify contours but retain edge
+isolation. Unversioned reference patterns preserve their original vertices.
+For a new board with edge permission, resend the Tractor archive and prepare
+CAM again. In the geometry section, **Optymalizacja ścieżek** compares CAM
+command counts and estimated motion times before Z compensation, with the
+same travel settings. It also indicates whether GND reaches the edge.
+Use **Ponów przygotowanie** for stale results after a worker update.
+
+## Isolation travel
+
+The travel optimizer reorders whole contours and preserves their vertices.
+Older signed V profiles may retain a finishing overlap value in their saved
+history. It has no effect on CAM. The percentage overlap of the optional
+outward widening lane still controls the distance between its parallel cuts.
+
+Reorder whole contours within each lane independently. Keep the first and
+last contour fixed in each block of at most 128. Use nearest neighbours and
+up to twelve 2-opt improvements, weighting XY distance plus 0.6 times the
+absolute Y displacement. Keep the original order unless the new order
+reduces total XY travel without increasing total Y travel. The order is
+the same at every depth. No shortcuts or near-coincident cuts are merged.
+
+The same paths feed the preview, NC readback, surface compensation and SD
+export. Drilling, board outlines and calibration samples are unchanged.
+Check the physical result and electrical isolation on the first board.
 
 Regenerate CAM after updating the worker: the implementation hash invalidates
 older results. Offline regressions cover rotated rectangular lands, nested
@@ -126,7 +173,7 @@ captures package ID, original ZIP hash, PCB hash, full profile snapshot and
 fingerprint, parameters, implementation hashes, engine version and transform.
 Final reports, preview, source copy and NC have byte hashes and a metadata hash.
 The history is retained; no automatic deletion or overwrite. Limits are 100
-attempts / 512 MiB, 100 ZIP entries / 32 MiB uncompressed, 1 MiB / 20,000 NC
+attempts / 512 MiB, 100 ZIP entries / 32 MiB uncompressed, 1 MiB / 60,000 NC
 commands. Profile or engine changes mark old results stale and prevent loading.
 
 Operator-only APIs use `X-PiloMill-Token`; every POST also checks Origin:

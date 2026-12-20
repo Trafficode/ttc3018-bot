@@ -5,6 +5,53 @@ import math
 from monitor.jobs import WORD
 
 
+def sd_timing(program, start_z, motion, info):
+    """Estimate motion on a compiled SD file. Read progress is only a hint."""
+    rapid = 300
+    for row in info or ():
+        if row.startswith("$112="):
+            try:
+                configured = float(row[5:])
+            except ValueError:
+                continue
+            if math.isfinite(configured) and configured > 0:
+                rapid = configured
+    acceleration = motion.get("acceleration")
+    position = (0, 0, start_z)
+    feed = mode = None
+    total = sum(len(line["code"]) + 1 for line in program["lines"])
+    # Native SD reports the read offset. A long cut and a short arc segment
+    # can occupy the same number of bytes, so weight them by motion time.
+    elapsed = offset = 0
+    samples = [0]
+    for line in program["lines"]:
+        code = line["code"]
+        words = {letter: float(value) for letter, value in WORD.findall(code)}
+        if words.get("G") == 4:
+            elapsed += words["P"]
+        else:
+            if words.get("G") in (0, 1):
+                mode = words["G"]
+            feed = words.get("F", feed)
+            target = tuple(words.get(axis, current) for axis, current in zip("XYZ", position))
+            distance = math.dist(position, target)
+            if distance:
+                speed = (rapid if mode == 0 else feed) / 60
+                seconds = distance / speed
+                # Retracts and level transfers start and end at a change of
+                # axis. Do not model each short compensated cut as a stop.
+                if acceleration and (mode == 0 or "Z" not in words):
+                    ramp = speed / acceleration
+                    seconds = (seconds + ramp if seconds >= ramp
+                               else 2 * math.sqrt(distance / acceleration))
+                elapsed += seconds
+            position = target
+        offset += len(code) + 1
+        while len(samples) * total <= offset * 1000:
+            samples.append(round(elapsed, 2))
+    return samples
+
+
 def milling_motion(program):
     """Keep the parts that depend on global travel settings separate from cut time."""
     fixed_seconds = 0
