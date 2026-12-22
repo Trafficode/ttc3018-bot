@@ -20,7 +20,7 @@ import threading
 from monitor.jobs import parse_program
 from monitor.library import HASH, digest
 from monitor.profiles import check_cam_program, fingerprint
-from monitor.isolation import isolation_settings
+from monitor.isolation import cleanup_profile, cleanup_settings, isolation_settings
 
 ENGINE = "bark-planar-isolation/1;gerbonara/1.6.3;shapely/2.2.0"
 ROOT = Path(__file__).resolve().parent.parent
@@ -32,7 +32,8 @@ def implementation_hashes():
             for name in ("cam_geometry.py", "cam_worker.py", "jobs.py",
                          "profiles.py", "pcb_flow.py", "project_bundle.py",
                          "isolation.py", "milling_time.py", "pass_parking.py",
-                         "corner_feed.py")}
+                         "corner_feed.py", "cam_finishing.py", "stock_pours.py",
+                         "pour_channels.py")}
 
 
 def write_json(filename, value):
@@ -88,7 +89,7 @@ class CamCollection:
         ):
             raise ValueError("Brak integralności wyniku CAM.")
         for name, expected in item.get("artifacts", {}).items():
-            if name not in ("isolation.nc", "preview.json", "request.json",
+            if name not in ("isolation.nc", "cleanup.nc", "base.nc", "preview.json", "request.json",
                             "source.zip", "result.json", "outline.nc") and not (
                 re.fullmatch(r"drill-\d{2}\.nc", name)
             ):
@@ -126,7 +127,7 @@ class CamCollection:
         return sorted(result, key=lambda item: item.get("createdAt", ""),
                       reverse=True)
 
-    def start(self, payload, profile, process_profile=None):
+    def start(self, payload, profile, process_profile=None, *, cleanup_source=None):
         """Capture exact inputs before starting a single bounded subprocess."""
         workflow = None
         if payload.get("workflow") is not None:
@@ -164,6 +165,17 @@ class CamCollection:
                    "clearanceMm": clearance, "engine": ENGINE}
         if needs_isolation:
             request.update(isolation_settings(payload))
+        if cleanup_source:
+            base = self.get(cleanup_source)
+            if (not needs_isolation or base.get("cleanup") or base["packageId"] != package["id"]
+                    or base["sourceSha256"] != record["sha256"] or base["report"].get("vOutline")
+                    or isolation_settings(base) != isolation_settings(request)):
+                raise ValueError("Przygotuj ponownie Ścieżki bez obrysu frezem V.")
+            self.program(cleanup_source, profile)
+            settings = cleanup_settings(payload.get("cleanup"))
+            cleanup_profile(profile, settings)
+            request.update(cleanup=settings, baseCamId=cleanup_source, baseBounds=base["report"]["boundsMm"],
+                           baseSha256=base["artifacts"]["isolation.nc"])
         if payload.get("allowPadTrim") is not None:
             if type(payload["allowPadTrim"]) is not bool or not needs_isolation:
                 raise ValueError("Zwężanie padów dotyczy tylko izolacji PCB.")
@@ -189,6 +201,8 @@ class CamCollection:
             directory = self.directory(item_id)
             directory.mkdir(mode=0o700)
             (directory / "source.zip").write_bytes(data)
+            if cleanup_source:
+                (directory / "base.nc").write_bytes((self.directory(cleanup_source) / "isolation.nc").read_bytes())
             write_json(directory / "request.json", request)
             item = {**request, "id": item_id, "state": "running",
                     "createdAt": datetime.now(timezone.utc).isoformat(),
@@ -241,6 +255,8 @@ class CamCollection:
                 if item["state"] not in ("ready", "blocked", "failed"):
                     raise ValueError("Niepoprawny wynik silnika CAM.")
                 names = ["request.json", "source.zip", "result.json"]
+                if item.get("cleanup"):
+                    names.append("base.nc")
                 if (directory / "preview.json").exists():
                     names.append("preview.json")
                 if item["state"] == "ready":
@@ -248,10 +264,12 @@ class CamCollection:
                     if not item.get("workflow") or "isolation" in (
                         selected_operations(item["workflow"])
                     ):
-                        program = parse_program("isolation.nc", (
-                            directory / "isolation.nc").read_text("ascii"))
-                        check_cam_program(item["profile"], program, {})
-                        names.append("isolation.nc")
+                        name, recipe = "isolation.nc", item["profile"]
+                        if item.get("cleanup"):
+                            name, recipe = "cleanup.nc", cleanup_profile(recipe, item["cleanup"])
+                        program = parse_program(name, (directory / name).read_text("ascii"))
+                        check_cam_program(recipe, program, {})
+                        names.append(name)
                     for operation in item.get("report", {}).get(
                         "sequence", []
                     ):
@@ -306,7 +324,7 @@ class CamCollection:
         item = self.get(item_id)
         if item["state"] != "ready" or not item["report"]["checks"]["passed"]:
             raise ValueError("Ten wynik nie jest gotowym programem obróbki.")
-        if operation_file == "isolation.nc" and (
+        if operation_file in ("isolation.nc", "cleanup.nc") and (
             profile.get("fingerprint") != item["profile"]["fingerprint"]
         ) or (
             item.get("implementationHashes") != implementation_hashes()
@@ -326,6 +344,8 @@ class CamCollection:
         program = parse_program(operation_file, content)
         if operation_file == "isolation.nc":
             check_cam_program(profile, program, {})
+        if operation_file == "cleanup.nc":
+            check_cam_program(cleanup_profile(profile, item["cleanup"]), program, {})
         return {"name": operation_file[:-3] + "-" + item_id[:8] + ".nc",
                 "content": content}
 

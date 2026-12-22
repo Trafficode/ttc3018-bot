@@ -1,7 +1,7 @@
 import {useEffect,useState} from 'preact/hooks';
 import {probeNumber} from './probe-settings.js';
 
-const units={isolation:'tor',drilling:'otwór',outline:'przejazd'};
+const units={isolation:'tor',cleanup:'tor',drilling:'otwór',outline:'przejazd'};
 
 export function ProjectRecovery({controller,recovery,ask,onMove}) {
   const [verified,setVerified]=useState(false);
@@ -11,7 +11,7 @@ export function ProjectRecovery({controller,recovery,ask,onMove}) {
   const data={recovery_id:recovery.id,track:recovery.track,unit,returnOnly:recovery.returnOnly};
   const canResume=controller.manualReady.value&&!recovery.reason&&(!recovery.requiresReference||verified);
   return <section class="project-recovery-card" aria-label="Wznowienie etapu">
-    <h3>Przerwany etap · {{isolation:'Ścieżki',drilling:'Otwory',outline:'Obrys'}[recovery.stage]}</h3>
+    <h3>Przerwany etap · {{isolation:'Ścieżki',cleanup:'Czyszczenie',drilling:'Otwory',outline:'Obrys'}[recovery.stage]}</h3>
     <p role="status">Ukończone przejazdy: <strong>{recovery.finished} z {recovery.total}</strong>. {recovery.returnOnly?'Pozostało zakończenie etapu.':`Następny ${unit}: ${recovery.track}. Przerwany przejazd rozpocznie się od początku.`}</p>
     {recovery.reason&&<p>{recovery.reason}</p>}
     {recovery.requiresReference&&!recovery.reason&&<label class="profile-confirm-measurement">

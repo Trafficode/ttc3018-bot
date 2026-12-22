@@ -74,6 +74,19 @@ export function ToolpathPreview({geometry, findings=[], probePoints=[], showDatu
       }
       context.restore();
     }
+    if(geometry.cleanupCopper?.length){
+      context.save();
+      context.fillStyle='#00b79b';context.strokeStyle='#007967';context.lineWidth=1.6*pixel;
+      geometry.cleanupCopper.forEach(rings=>{
+        context.beginPath();rings.forEach(ring=>{trace(ring);context.closePath();});
+        context.fill('evenodd');context.stroke();
+        if(!probePoints.length){
+          const [x,y]=point(rings[0][0]);
+          context.beginPath();context.arc(x,y,5*pixel,0,Math.PI*2);context.stroke();
+        }
+      });
+      context.restore();
+    }
     context.strokeStyle='#087f8c';context.lineWidth=.8;
     geometry.paths.forEach(path=>{context.beginPath();trace(path);context.stroke();});
     for(const hole of geometry.holes||[]){

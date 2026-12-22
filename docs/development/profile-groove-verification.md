@@ -1,35 +1,27 @@
 # Profile groove verification
 
-The V-bit settings use a two-column desktop editor: cutting parameters and
-calibration inputs on the left, the current calculated width and measurement
-confirmation on the right. Narrow screens stack the same sections.
+Open **Profile → Frez V → Kalibracja**. The current effective groove width,
+cutting depth and measurement source are shown above the form. Desktop shows
+the new reading next to the calculated width. The mobile form scrolls vertically
+without pagination. Clearing the calibration still requires confirmation.
 
-The historic trial diameter is an input, not the measured result. For one trial
-at the cutting depth, effective width is `used diameter + nominal strip -
-measured strip`. The live preview uses the same single-offset or least-squares
-model as `monitor.profiles.fit_profile`; changing the cutting depth updates the
-prediction. Invalid inputs show an explanation and disable confirmation/save.
-Unsaved changes are identified in the result panel; export stays disabled until
-they are saved or cancelled, so the displayed draft cannot be mistaken for the
-exported profile.
+Measure a straight section away from corners at 0.01 mm resolution. A single
+track gives the effective width directly. For two continuous tracks, enter
+the combined width. The panel and server subtract the spacing between tracks.
+A completed test supplies its saved spacing. For a manual measurement, the
+spacing is the programmed single-track width times one minus the overlap
+fraction. Use the original CAM width if it differs from the profile.
 
-The operator measures a straight section of the existing single-pass groove
-around the trial, away from corners. No extra groove or numeric measurement
-field is added. The explicit checkbox attests agreement with the displayed
-width; it does not change the tool model or verify electrical isolation.
+Confirm continuity when applicable and attest the physical measurement before
+saving. An edit resets the confirmation. The server checks the profile revision,
+test identity where applicable, measurement precision, track overlap and range.
+It stores the fitted model and binds groove verification to the observation,
+cutting conditions, effective width and UTC confirmation time.
 
-Saving with the checkbox checked submits the exact calibration evidence and
-width. The backend independently fits the profile, rejects mismatched evidence
-or width, and stores `groove_verification` with the server-computed width and
-UTC confirmation time. Reload validates this evidence as well as the existing
-profile checksum. The confirmation is included in profile exports.
-
-Editing calibration inputs or any cutting condition immediately clears the
-checkbox. Saving without confirmation persists an unverified profile; existing
-profiles are not automatically verified or migrated. This indicator introduces
-no additional milling interlock. Renaming alone does not invalidate measurement
-evidence. Normal profile saving still creates a revision and requires fresh CAM
-and Z preparation through the existing contracts.
+New profile calibration accepts only a groove measurement. Historical profiles
+keep their original readings, verification status and model. No automatic
+migration occurs. Existing tests still mill the same coupon. Verification
+does not establish electrical isolation. Recompute CAM after a profile change.
 
 UI persistence checks use an isolated ProfileStore on localhost. They never
 forward requests to the Raspberry Pi or serial controller, and do not attest

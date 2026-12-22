@@ -1,12 +1,13 @@
 import {useContext, useEffect, useState} from 'preact/hooks';
-import {IconArrowLeft, IconCheck, IconChevronDown, IconChevronRight, IconPencil, IconPlus} from '@tabler/icons-preact';
+import {IconArrowLeft, IconChevronDown, IconChevronRight, IconPencil, IconPlus} from '@tabler/icons-preact';
 import {ParkedPass, ProfileSettings, defaultProfile, formatPassSettings, grooveMm} from './Profiles.jsx';
 import {AppSelect} from './AppSelect.jsx';
 import {probeDistanceLimit,probeNumber,probeSettings} from './probe-settings.js';
 import {toolDiameter} from './service-geometry.js';
 import {formatMillingTime,millingSeconds} from './milling-time.js';
 import {ProfileDeleteButton,ProfileNavigation,ProfilePageRow} from './ProfileNavigation.jsx';
-import {FieldHelp,HelpNotes} from './FieldHelp.jsx';
+import {SavedCalibration,ProfileMeasurements} from './GrooveCalibration.jsx';
+import {FieldHelp} from './FieldHelp.jsx';
 import './profile-test.css';
 
 const size = value => Number(value).toLocaleString('pl-PL',{maximumFractionDigits:2});
@@ -67,175 +68,8 @@ function ProfileStep({number,title,summary,open,disabled,onToggle,children}) {
   </section>;
 }
 
-function TestValue({label,value}) {
-  return <div class="profile-from-test"><span>{label}</span><strong>{value}</strong></div>;
-}
-
-const methodLabel=method=>method==='groove'?'z rowka':'z paska';
-const stripLabel=({orientation,width})=>
-  `${orientation==='horizontal'?'Poziomy':orientation==='vertical'?'Pionowy':'Pasek'} ${size(width)} mm`;
 const savedCalibration=profile=>profile.observations?.findLast(row=>
   ['profile_test','manual_calibration'].includes(row.mode)&&(row.calibration_method||row.groove_measurement));
-const stripSamples=['horizontal','vertical'].flatMap(orientation=>[.3,.5].map(width=>({orientation,width})));
-const trackChoices=[{value:'1',label:'1 tor'},{value:'2',label:'2 tory'}];
-
-function SavedCalibration({profile,observation,diameter,applied,clear,locked}) {
-  const depth=profile.depth;
-  const model=profile.model;
-  const expectedGroove=observation?.geometry&&observation.groove_measurement
-    ? observation.geometry.diameter_mm+observation.groove_measurement.step_mm : null;
-  const source=applied
-    ? `Zapisana kalibracja${observation?.calibration_method?` ${methodLabel(observation.calibration_method)}`:''}`
-    : 'Geometria frezu';
-  return <>
-    <div class="profile-result">
-      <strong>Aktualny rowek: {Number.isFinite(diameter)?`${grooveMm(diameter)} mm`:'—'}</strong>
-      <small>{source}{Number.isFinite(depth)?` · 1 tor XY · głębokość ${grooveMm(depth)} mm`:''}</small>
-      {model&&!applied&&<small>Kalibracja zachowana. Bieżący frez lub głębokość wymagają nowego pomiaru przed obliczeniem CAM.</small>}
-      {model&&<button id="profile-clear-calibration" type="button" onClick={clear}
-        disabled={locked||!Number.isFinite(depth)}>Wyczyść kalibrację</button>}
-    </div>
-    {observation&&<div class="profile-calibrate">
-      <div class="profile-calibrate-heading"><strong><IconCheck size={18} aria-hidden="true"/>
-        {observation.mode==='manual_calibration'?'Zapisany pomiar własny':'Zapisane pomiary'}</strong>
-        {observation.strip_orientation&&<small>{stripLabel({orientation:observation.strip_orientation,width:observation.width})}</small>}</div>
-      <div class="profile-measure-pair">
-        {observation.measured_width!=null&&<section><h4>Pasek miedzi</h4>
-          <TestValue label="Nominalny pasek" value={`${grooveMm(observation.width)} mm`}/>
-          <TestValue label="Zmierzony pasek" value={`${grooveMm(observation.measured_width)} mm`}/></section>}
-        {observation.groove_measurement&&<section><h4>Rowek łącznie</h4>
-          {expectedGroove!==null&&<TestValue label="Założony rowek łącznie" value={`${grooveMm(expectedGroove)} mm`}/>}
-          <TestValue label="Zmierzony rowek łącznie" value={`${grooveMm(observation.groove_measurement.total_mm)} mm`}/></section>}
-      </div>
-    </div>}
-  </>;
-}
-
-function CalibrationForm({trial,profile,controller,locked,diameter,testSettings}) {
-  const [tracks,setTracks]=useState(()=>testSettings?.passes===2?2:1);
-  const [overlap,setOverlap]=useState(()=>testSettings?.overlap_percent||50);
-  const [usedDiameter,setUsedDiameter]=useState('');
-  const [attested,setAttested]=useState(false);
-  const manual=!trial;
-  const used=usedDiameter===''?diameter:Number(usedDiameter);
-  const usedValid=Number.isFinite(used)&&used>=.001&&used<2;
-  const geometry=trial?.geometry??{diameter_mm:used,step_mm:tracks===2?used*(1-overlap/100):0,passes:tracks,strips:stripSamples};
-  const choices=(geometry.strips??geometry.strip_widths.map(width=>({width})))
-    .map(item=>({...item,value:`${item.orientation??'legacy'}:${item.width}`,label:stripLabel(item)}));
-  const [sample,setSample]=useState(()=>
-    (choices.find(item=>item.orientation==='horizontal'&&item.width===.5)??choices.at(-1))?.value??'');
-  const [method,setMethod]=useState('groove');
-  const [acceptDifference,setAcceptDifference]=useState(false),[continuous,setContinuous]=useState(false);
-  const [strip,setStrip]=useState(''),[groove,setGroove]=useState(''),[error,setError]=useState(''),[saving,setSaving]=useState(false);
-  const selected=choices.find(item=>item.value===sample);
-  const width=selected?.width;
-  const validNumber=value=>value!==''&&Number(value)>=.01&&Number(value)<=3&&Math.abs(Number(value)*100-Math.round(Number(value)*100))<1e-7;
-  const measured=Number(groove)-geometry.step_mm;
-  const inferred=geometry.diameter_mm+width-Number(strip);
-  const stripValid=validNumber(strip)&&inferred>0&&inferred<2;
-  const grooveValid=validNumber(groove)&&measured>geometry.step_mm+1e-9&&measured<2;
-  const fromGroove=method==='groove';
-  const needsContinuity=fromGroove&&geometry.step_mm>0;
-  const selectedValid=fromGroove?grooveValid:stripValid;
-  const selectedInput=fromGroove?groove:strip;
-  const otherInvalid=fromGroove?strip!==''&&!stripValid:groove!==''&&!grooveValid;
-  const divergent=stripValid&&grooveValid&&Math.abs(measured-inferred)>.020000001;
-  const ready=selected&&selectedValid&&(!divergent||acceptDifference)&&(!needsContinuity||continuous)&&
-    (!manual||(attested&&usedValid));
-  const disabled=saving;
-  function changed(){setAcceptDifference(false);setAttested(false);setError('');}
-  function geometryChanged(){changed();setContinuous(false);}
-  async function save(event){
-    event.preventDefault();
-    if(!ready||disabled||locked)return;
-    setError('');setSaving(true);
-    try{
-      if(!await controller.send({action:'profile_update',source:manual?'profile_measurement':'profile_test',confirmed:true,
-        profile_id:profile.id,profile_fingerprint:profile.fingerprint,
-        ...(manual?{passes:tracks,overlap_percent:tracks===2?overlap:0,
-          ...(usedDiameter!==''?{used_diameter:used}:{})}:{trial_id:trial.trial_id}),
-        calibration_method:method,accept_disagreement:divergent&&acceptDifference,
-        groove_continuous:needsContinuity&&continuous,
-        ...(selected.orientation?{width,strip_orientation:selected.orientation}:{}),
-        ...(stripValid?{width,measured_width:Number(strip)}:{}),
-        ...(grooveValid?{measured_groove:Number(groove)}:{})})){
-        setError(controller.profileError.value||'Nie zapisano kalibracji.');
-      }
-    }finally{setSaving(false);}
-  }
-  return <form class="profile-calibrate" noValidate onSubmit={save}>
-    {manual&&<div class="profile-measure-context">
-      <AppSelect id="profile-measure-tracks" label="Zmierzone tory XY" value={String(tracks)} options={trackChoices}
-        disabled={disabled} onChange={value=>{setTracks(Number(value));geometryChanged();}}/>
-      {tracks===2&&<AppSelect id="profile-measure-overlap" label="Zakładka" value={String(overlap)} options={overlapChoices}
-        disabled={disabled} onChange={value=>{setOverlap(Number(value));geometryChanged();}}/>}
-      <label class="parameter-field">Rowek użyty do wyznaczenia torów · mm
-        <input id="profile-measure-diameter" type="number" inputMode="decimal" min=".001" max="1.99999" step="any"
-          placeholder={Number.isFinite(diameter)?String(Number(diameter.toFixed(5))):''} value={usedDiameter}
-          disabled={disabled} onInput={event=>{setUsedDiameter(event.currentTarget.value);geometryChanged();}}/>
-        <small>Puste pole używa aktualnej szerokości rowka w profilu.</small>
-      </label>
-    </div>}
-    <div class="profile-calibrate-heading">
-      <strong>{manual?'Wpisz własny pomiar':'Pomiar z ukończonego testu'}</strong>
-      <AppSelect id="profile-sample" label="Pasek do pomiaru" value={sample} disabled={disabled}
-        options={choices}
-        onChange={value=>{setSample(value);setStrip('');setGroove('');setContinuous(false);changed();}}/></div>
-    <fieldset class="profile-methods">
-      <legend>Kalibruj na podstawie</legend>
-      <div class="profile-measure-pair">
-        <section>
-          <label class="profile-method"><input type="radio" name="calibration-method" value="strip" checked={!fromGroove} disabled={disabled}
-            onChange={()=>{setMethod('strip');changed();}}/><strong>Pasek miedzi</strong><small>{fromGroove?'Opcjonalny':'Wybrany'}</small></label>
-          <TestValue label="Nominalny pasek" value={`${grooveMm(width)} mm`}/>
-          <label class="parameter-field">Zmierzony pasek · mm<input id="profile-strip-measurement" type="number" inputMode="decimal" min=".01" max="3" step=".01" required={!fromGroove} value={strip} disabled={disabled} onInput={e=>{setStrip(e.currentTarget.value);changed();}}/></label>
-        </section>
-        <section>
-          <label class="profile-method"><input type="radio" name="calibration-method" value="groove" checked={fromGroove} disabled={disabled}
-            onChange={()=>{setMethod('groove');changed();}}/><strong>Rowek łącznie</strong><small>{fromGroove?'Wybrany':'Opcjonalny'}</small></label>
-          <TestValue label="Założony rowek łącznie" value={Number.isFinite(geometry.diameter_mm)?
-            `${grooveMm(geometry.diameter_mm+geometry.step_mm)} mm${geometry.passes===2?' · 2 tory':''}`:'—'}/>
-          <label class="parameter-field">Zmierzony rowek łącznie · mm<input id="profile-groove-measurement" type="number" inputMode="decimal" min=".01" max="3" step=".01" required={fromGroove} value={groove} disabled={disabled} onInput={e=>{setGroove(e.currentTarget.value);setContinuous(false);changed();}}/></label>
-        </section>
-      </div>
-    </fieldset>
-    <HelpNotes id="calibration-measure-guide" label="Jak zmierzyć rowek">
-      <p class="service-hint">Mierz na prostym odcinku z krokiem 0,01 mm. Drugi pomiar służy tylko do porównania.</p>
-    </HelpNotes>
-    {needsContinuity&&grooveValid&&<label class="profile-confirm-measurement"><input type="checkbox" checked={continuous} disabled={disabled}
-      onChange={e=>{setContinuous(e.currentTarget.checked);setAttested(false);}}/>Oba tory utworzyły jeden ciągły rowek.</label>}
-    {divergent&&<div class="profile-comparison-warning">
-      <p role="status">Różnica {grooveMm(Math.abs(measured-inferred))} mm: z paska {grooveMm(inferred)} mm, z rowka {grooveMm(measured)} mm.</p>
-      <label class="profile-confirm-measurement"><input type="checkbox" checked={acceptDifference} disabled={disabled}
-        onChange={e=>{setAcceptDifference(e.currentTarget.checked);setAttested(false);}}/>Mimo rozbieżności użyj pomiaru {methodLabel(method)}.</label>
-    </div>}
-    {manual&&<label class="profile-confirm-measurement"><input type="checkbox" checked={attested} disabled={disabled}
-      onChange={event=>setAttested(event.currentTarget.checked)}/>Pomiar pochodzi z frezowania przy zapisanych ustawieniach profilu, na zadanej głębokości i z podanymi torami XY.</label>}
-    <div class="profile-result">
-      <strong>Szerokość rowka po zapisaniu: {selectedValid?`${grooveMm(fromGroove?measured:inferred)} mm`:'—'}</strong>
-      <small aria-live="polite">{selectedValid?`Wynik ${methodLabel(method)}`:'Wpisz pomiar dla wybranej metody.'}
-        {selectedValid&&fromGroove&&geometry.step_mm>0&&<><br/>{grooveMm(Number(groove))} − {grooveMm(geometry.step_mm)} mm odstępu torów</>}
-        {stripValid&&grooveValid&&!divergent&&<><br/>Oba pomiary są zgodne w granicy 0,02 mm.</>}</small>
-      <button class="primary" type="submit" disabled={!ready||disabled||locked}>{saving?'Zapisywanie…':'Zapisz kalibrację'}</button>
-    </div>
-    {selectedInput!==''&&!selectedValid&&<p class="field-error" role="status">
-      {fromGroove&&validNumber(groove)&&geometry.step_mm>0&&measured<=geometry.step_mm+1e-9?'Ten pomiar nie potwierdza nakładania przejazdów. Sprawdź, czy rowek jest ciągły.':'Sprawdź pomiar: wynik poza zakresem lub więcej niż dwa miejsca po przecinku.'}</p>}
-    {otherInvalid&&<p class="service-hint" role="status">Drugi pomiar jest niepoprawny i nie wpłynie na zapis.</p>}
-    {manual&&!usedValid&&<p class="field-error" role="status">Podaj szerokość rowka w programie od 0,001 do poniżej 2 mm.</p>}
-    {error&&<p class="field-error" role="alert">{error}</p>}
-  </form>;
-}
-
-function ProfileMeasurements({trial,profile,controller,locked,diameter,testSettings}) {
-  const [source,setSource]=useState(()=>trial?'test':'manual');
-  const usedTrial=source==='test'?trial:null;
-  return <>
-    {trial&&<AppSelect id="profile-measure-source" label="Źródło pomiaru" value={usedTrial?'test':'manual'}
-      options={[{value:'test',label:'Ostatni ukończony test'},{value:'manual',label:'Pomiar własny'}]} onChange={setSource}/>}
-    <CalibrationForm key={usedTrial?.trial_id??'manual'} trial={usedTrial} profile={profile} controller={controller}
-      locked={locked} diameter={diameter} testSettings={testSettings}/>
-  </>;
-}
 
 export function ProfilePanel({controller,cnc,ask}) {
   const nav=useContext(ProfileNavigation);
@@ -306,7 +140,7 @@ function ProfileEditor({controller,cnc,ask,profile:selected,creating,onClose}) {
   const base=cnc.profile_test_plan;
   const baseMatches=base?.profile_fingerprint===selected.fingerprint;
   const plan=baseMatches?(passes===1?base:base.variants?.[String(overlap)]):base?.error?base:null;
-  const trial=(store?.trials||[]).findLast(row=>row.state==='completed'&&row.mode==='profile_test'&&row.profile?.id===selected.id&&row.profile?.fingerprint===selected.fingerprint&&row.geometry?.strip_widths);
+  const trial=(store?.trials||[]).findLast(row=>row.state==='completed'&&row.mode==='profile_test'&&row.profile?.id===selected.id&&row.profile?.fingerprint===selected.fingerprint&&Number.isFinite(row.geometry?.step_mm));
   const observation=savedCalibration(selected);
   const completed=trial||(observation?.mode==='profile_test'?observation:null);
   const isSelected=selected.id===store?.selected?.id;
@@ -413,7 +247,7 @@ function ProfileEditor({controller,cnc,ask,profile:selected,creating,onClose}) {
             !Number.isFinite(selected.depth)?<p class="service-hint">Zapisz stałą głębokość w ustawieniach profilu.</p>:<>
             {busy?<p class="service-hint">Możesz wpisać pomiar. Zapis będzie dostępny po zakończeniu pracy frezarki.</p>:
               dirty?<p class="service-hint">Aby zapisać pomiar, zapisz lub anuluj zmiany w ustawieniach.</p>:null}
-            <ProfileMeasurements key={selected.fingerprint} trial={trial} profile={selected} controller={controller}
+            <ProfileMeasurements key={`${selected.fingerprint}:${trial?.trial_id??""}`} overlapChoices={overlapChoices} trial={trial} profile={selected} controller={controller}
               locked={locked||dirty} diameter={diameter} testSettings={matches?service.settings:null}/>
           </>}
         </>}

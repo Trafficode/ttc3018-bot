@@ -4,10 +4,10 @@ The **Profile** tab has one profile selector and three sections: **Ustawienia**,
 **Test** and **Kalibracja**. Settings expose direct creation, editing, deletion and export;
 there are no history-based creation controls or nested per-profile panels.
 **Kalibracja** shows the current groove width and a live preview for a new
-measurement. An operator can enter a physical groove or copper-strip measurement
+measurement. An operator can enter a physical groove measurement
 at the saved cutting depth, even without a completed panel test. For a manual
 sample, confirm the profile conditions and the measured XY tracks. Enter the
-original programmed groove width if it differs from the current profile width.
+original programmed groove width for two tracks if it differs from the current profile width.
 An available completed test supplies its own track geometry. Measurements can
 be entered during machine work, while saving requires an idle machine and saved
 profile settings. **Wyczyść kalibrację** discards the active width model and

@@ -92,9 +92,9 @@ class ProfileTests(unittest.TestCase):
         store.record(trial)
         payload = {"source": "profile_test", "profile_id": draft["id"],
                    "profile_fingerprint": draft["fingerprint"], "trial_id": "coupon",
-                   "confirmed": True, "width": 1, "measured_width": .99,
+                   "confirmed": True, "calibration_method": "groove", "groove_continuous": True,
                    "measured_groove": .31}
-        for invalid in ({"measured_groove": .19}, {"measured_groove": .45},
+        for invalid in ({"measured_groove": .19}, {"groove_continuous": False},
                         {"measured_groove": .313}, {"width": 1.2},
                         {"trial_id": "missing"}, {"confirmed": False}):
             with self.assertRaises(ValueError):
@@ -245,37 +245,30 @@ class ProfileTests(unittest.TestCase):
                 "profile_fingerprint": draft["fingerprint"], "trial_id": "measurement",
                 "confirmed": True}
 
-    def test_four_strip_trial_requires_and_preserves_the_measured_orientation(self):
+    def test_completed_pattern_needs_only_a_groove_measurement(self):
         strips = [{"orientation": direction, "width": width, "length": 1.45}
                   for direction in ("horizontal", "vertical") for width in (.3, .5)]
-        for method, orientation, width, measurement, expected in (
-            ("strip", "vertical", .3, {"measured_width": .29}, .164),
-            ("groove", "horizontal", .5, {"measured_groove": .15}, .15),
-        ):
-            with self.subTest(method=method):
-                payload = {**self.profile_test_measurement(strips=strips), **measurement,
-                           "calibration_method": method, "width": width}
-                for invalid in ({}, {"strip_orientation": "diagonal"},
-                                {"strip_orientation": orientation, "width": 1}):
-                    with self.assertRaisesRegex(ValueError, "szerokość i kierunek"):
-                        self.store.update({**payload, **invalid})
-                saved = self.store.update({**payload, "strip_orientation": orientation})
-                observation = saved["observations"][0]
-                self.assertEqual(observation["width"], width)
-                self.assertEqual(observation["strip_orientation"], orientation)
-                self.assertAlmostEqual(groove_width(saved), expected)
-                self.assertEqual(ProfileStore(self.path).active, saved)
-
-    def test_strip_alone_sets_width_without_a_groove_attestation(self):
-        payload = self.profile_test_measurement()
-        saved = self.store.update({**payload, "calibration_method": "strip",
-                                   "width": 1, "measured_width": .8})
-        self.assertAlmostEqual(groove_width(saved), .354)
-        self.assertNotIn("groove_verification", saved)
+        payload = self.profile_test_measurement(strips=strips)
+        saved = self.store.update({**payload, "calibration_method": "groove", "measured_groove": .15})
         observation = saved["observations"][0]
-        self.assertEqual(observation["calibration_method"], "strip")
-        self.assertNotIn("groove_measurement", observation)
+        self.assertNotIn("strip_orientation", observation)
+        self.assertNotIn("width", observation)
+        self.assertEqual(observation["geometry"]["strips"], strips)
+        self.assertAlmostEqual(groove_width(saved), .15)
         self.assertEqual(ProfileStore(self.path).active, saved)
+
+    def test_new_calibration_rejects_strip_and_mixed_payloads(self):
+        trial = self.profile_test_measurement()
+        manual = {**trial, "source": "profile_measurement", "passes": 1, "overlap_percent": 0}
+        previous = self.store.active
+        for request in (manual, trial):
+            for invalid in ({"calibration_method": "strip", "width": .5, "measured_width": .48},
+                            {"measured_groove": .15, "width": .5, "measured_width": .5},
+                            {"calibration_method": "groove", "measured_groove": .15,
+                             "measured_width": .3, "accept_disagreement": True}):
+                with self.assertRaisesRegex(ValueError, "pomiaru rowka"):
+                    self.store.update({**request, **invalid})
+                self.assertEqual(self.store.active, previous)
 
     def test_standalone_groove_uses_direct_measurement_without_a_strip(self):
         payload = self.profile_test_measurement()
@@ -349,35 +342,19 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.update({**request, "confirmed": True})
 
-    def test_own_strip_uses_current_profile_width_as_the_default_basis(self):
-        draft = self.store.create({**CONFIG, "source": "settings", "name": "Pasek"})
+    def test_manual_double_groove_uses_current_width_as_default_spacing_basis(self):
+        draft = self.store.create({**CONFIG, "source": "settings", "name": "Rowek"})
         self.store.select(draft["id"])
         nominal = tool_diameter(CONFIG, CONFIG["depth"])
-        payload = {"source": "profile_measurement", "profile_id": draft["id"],
+        request = {"source": "profile_measurement", "profile_id": draft["id"],
                    "profile_fingerprint": draft["fingerprint"], "confirmed": True,
-                   "calibration_method": "strip", "width": .5, "strip_orientation": "vertical",
-                   "measured_width": .45, "passes": 1, "overlap_percent": 0}
-        first = self.store.update(payload)
-        self.assertAlmostEqual(groove_width(first), nominal + .05)
-        self.assertNotIn("groove_verification", first)
-        # A second measurement uses the width that generated its paths.
-        second = self.store.update({**payload, "profile_fingerprint": first["fingerprint"],
-                                    "measured_width": .49})
-        self.assertAlmostEqual(groove_width(second), nominal + .06)
+                   "calibration_method": "groove", "measured_groove": .32,
+                   "passes": 2, "overlap_percent": 50, "groove_continuous": True}
+        first = self.store.update(request)
+        self.assertAlmostEqual(groove_width(first), .32 - nominal / 2)
+        second = self.store.update({**request, "profile_fingerprint": first["fingerprint"]})
+        self.assertAlmostEqual(groove_width(second), .32 - groove_width(first) / 2)
         self.assertEqual(ProfileStore(self.path).active, second)
-
-    def test_divergent_optional_measurement_requires_ack_and_is_not_in_the_model(self):
-        for method, expected in (("groove", .15), ("strip", .354)):
-            with self.subTest(method=method):
-                payload = {**self.profile_test_measurement(), "calibration_method": method,
-                           "width": 1, "measured_width": .8, "measured_groove": .15}
-                with self.assertRaisesRegex(ValueError, "rozbieżne"):
-                    self.store.update(payload)
-                saved = self.store.update({**payload, "accept_disagreement": True})
-                self.assertAlmostEqual(groove_width(saved), expected)
-                row = saved["observations"][0]
-                self.assertEqual("measured_width" in row, method == "strip")
-                self.assertEqual("groove_measurement" in row, method == "groove")
 
     def test_double_groove_requires_continuity_and_subtracts_saved_step(self):
         payload = {**self.profile_test_measurement(step=.1), "calibration_method": "groove",

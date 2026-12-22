@@ -1,10 +1,11 @@
 import {render} from 'preact';
 import {useEffect, useLayoutEffect, useRef, useState} from 'preact/hooks';
-import {IconArrowLeft, IconArrowsMaximize, IconArrowsMinimize, IconPlugConnected, IconPlugConnectedX, IconTemperature, IconDroplet, IconInfoCircle, IconAlertTriangle, IconChevronDown, IconChevronUp, IconArrowsMove, IconFocus2, IconFileCode, IconTool, IconPlayerPlay, IconPlayerPause, IconPlayerStop, IconFolder, IconSettings, IconCamera, IconPower, IconRefresh, IconRotateClockwise, IconWifi} from '@tabler/icons-preact';
+import {IconX, IconArrowLeft, IconArrowsMaximize, IconArrowsMinimize, IconPlugConnected, IconPlugConnectedX, IconTemperature, IconDroplet, IconInfoCircle, IconAlertTriangle, IconChevronDown, IconChevronUp, IconArrowsMove, IconFocus2, IconFileCode, IconTool, IconPlayerPlay, IconPlayerPause, IconPlayerStop, IconFolder, IconSettings, IconCamera, IconPower, IconRefresh, IconRotateClockwise, IconWifi} from '@tabler/icons-preact';
 import {createController} from './controller.js';
 import {surfaceMatches, defaultSurfaceSettings} from './surface-plan.js';
 import {FilePanel} from './FilePanel.jsx';
 import {ProjectPanel} from './ProjectPanel.jsx';
+import {projectActionLabel} from './project-setup.js';
 import {ProbeSettingsPanel} from './ProbeSettingsPanel.jsx';
 import './service.css';
 import {JogPanel} from './JogPanel.jsx';
@@ -38,7 +39,7 @@ function Button({icon: Icon, children, ...props}) { return <button type="button"
 function Positions({cnc}) {
   return <section class="positions" aria-label="Pozycja względem zera materiału"><p>Pozycja (G54)</p><div class="axes">{['X','Y','Z'].map((axis,index) => <div key={axis}><strong>{axis}</strong><output id={`position-${axis}`}>{controller.known.value && cnc.connected && cnc.fresh && Number.isFinite(cnc.position?.[index]) ? cnc.position[index].toFixed(3) : '—'}</output><small>mm</small></div>)}</div></section>;
 }
-function Header({onRequest,cameraOpen,onCamera,settingsOpen,onSettings,preparing=false,mobile=false,back,screenTitle}) {
+function Header({onRequest,cameraOpen,onCamera,settingsOpen,onSettings,preparing=false,mobile=false,back,profileCloseLabel,screenTitle}) {
   const cnc = controller.cnc.value;
   const status = controller.data.value;
   const notice = controller.notice.value;
@@ -85,7 +86,7 @@ function Header({onRequest,cameraOpen,onCamera,settingsOpen,onSettings,preparing
   const screenStatus=!controller.known.value?'Brak odczytu':!cnc.connected?'Rozłączone':!cnc.fresh?'Oczekiwanie':
     cnc.state==='Idle'?'Gotowa':(machineNames[cnc.state]||cnc.state);
   const ScreenIcon=cnc.transport==='wifi'?IconWifi:Icon;
-  const backButton=back&&<Button class="topbar-back" icon={IconArrowLeft} onClick={back}>Wróć</Button>;
+  const backButton=profileCloseLabel?<button type="button" class="topbar-back" aria-label={profileCloseLabel} onClick={back}><IconX size={21}/></button>:back&&<Button class="topbar-back" icon={IconArrowLeft} onClick={back}>Wróć</Button>;
   return <header class={`topbar${controller.active.value?' station-active':''}${screenTitle?' profile-topbar':''}`}>
     {screenTitle?<>{backButton}<h1 ref={screenHeading} tabIndex={-1} class="profile-topbar-title" title={screenTitle}>{screenTitle}</h1>
       <button type="button" id="cnc-badge" class={`${badgeClass} profile-topbar-status`}
@@ -155,7 +156,8 @@ function Confirmation({request, onClose, onConfirm, mobile, page=false}) {
       {!fixedActions&&actions}
       {!sheet&&controller.active.value&&<Button class="stop" id="dialog-stop" icon={IconPlayerStop} onClick={() => {onClose(); controller.send({action: controller.probing.value ? 'probe_stop' : 'job_stop'}, true);}}>Przerwij program teraz</Button>}
     </>;
-  if(page)return <MobilePages open pageKey={request?.payload.action} bodyClass="profile-confirmation">{contents}</MobilePages>;
+  if(page)return <MobilePages open pageKey={request?.payload.action} bodyClass="profile-confirmation"
+    scrollable={request?.payload.source==='clear_calibration'}>{contents}</MobilePages>;
   return sheet?<MobileSheet id="action-dialog" title={request?.title} open={!!request}
     onClose={onClose} scrollable={fixedActions} footer={fixedActions?actions:undefined}>{contents}</MobileSheet>
     :<dialog ref={ref} id="action-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-description" onCancel={event => {event.preventDefault(); onClose();}}>{contents}</dialog>;
@@ -255,7 +257,7 @@ function App() {
     }
     if (action === 'job_start' && !originalFeed && !fileFeedValid) return;
     const id = job.id;
-    const {execute, details, description, park, ...parameters} = extra;
+    const {execute, details, description, park, reuseMapId, ...parameters} = extra;
     const payload = {action, ...parameters};
     if(usesStationSettings&&limits.revision)
       payload.probe_settings_revision=limits.revision;
@@ -269,16 +271,21 @@ function App() {
       profile_delete: ['Usunąć profil?', `Profil „${extra.name}” zostanie usunięty z listy. Jeśli jest wybrany, aplikacja przełączy się na Domyślny. Pliki CAM przygotowane dla usuniętego profilu nie będą zgodne z nowym wyborem.`, 'Usuń profil', () => controller.known.value && !controller.active.value && (!controller.cnc.value.connected || controller.manualReady.value)],
       process_profile_delete: ['Usunąć profil?', `Profil „${extra.name}” zostanie usunięty.${extra.legacy?' Ten zestaw zniknie z listy wierteł i frezów do obrysu.':''} Etapy przygotowane z tym profilem wymagają ponownego przygotowania.`, 'Usuń profil', () => controller.known.value && !controller.active.value],
       profile_update: ['Wyczyścić kalibrację?', `Zapisane pomiary profilu „${extra.name}” przestaną wpływać na obliczenia. Ustawienia frezu i frezowania pozostaną zapisane. Przed użyciem profilu w projekcie PCB zapisz nową kalibrację i przelicz CAM.`, 'Wyczyść kalibrację', () => extra.source==='clear_calibration' && controller.known.value && !controller.active.value && (!controller.cnc.value.connected || controller.manualReady.value)],
-      project_execute: [extra.delivery==='sd'?'Przygotować etap z karty SD?':'Wykonać etap PCB?', description,
-        extra.delivery==='sd'?'Zmierz Z dla SD':'Wykonaj etap', () => controller.manualReady.value &&
-          controller.cnc.value.probe_triggered===false && (extra.delivery!=='sd'||controller.cnc.value.transport==='wifi')],
+      project_execute: [extra.delivery==='sd'?(reuseMapId?'Przygotować SD z mapą Z ze Ścieżek?':'Przygotować etap z karty SD?'):'Wykonać etap PCB?', description,
+        projectActionLabel(extra.delivery,reuseMapId), () => {
+          const next=controller.cnc.value;
+          return controller.manualReady.value && next.probe_triggered===false &&
+            (extra.delivery!=='sd'||next.transport==='wifi') &&
+            (!reuseMapId||(next.surface_map?.valid && next.surface_map.id===reuseMapId &&
+              next.surface_map.job_id===next.job?.id && next.job?.state==='completed'));
+        }],
       project_measure: ['Zmierzyć powierzchnię Z?', description, 'Zmierz Z', () => controller.manualReady.value && controller.cnc.value.probe_triggered===false],
       project_restart: ['Zacząć projekt od nowa?', 'Utworzysz nową płytkę i wrócisz do etapu Ścieżki. Ustaw ponownie zero X/Y i zmierz Z. Historia poprzedniej płytki zostanie zachowana.', 'Zacznij od nowa', canChangeBoard],
       project_close: ['Zakończyć projekt?', 'Wrócisz do listy projektów. Przy ponownym otwarciu tego projektu zaczniesz nową płytkę. Historia dotychczasowej pracy zostanie zachowana.', 'Zakończ projekt', canChangeBoard],
       project_sd_mark_park: [park?.title,park?.description,park?.label,()=>park.valid(controller.cnc.value)],
       project_sd_restore_park: [park?.title,park?.description,park?.label,()=>park.valid(controller.cnc.value)],
       project_sd_start: [extra.file?'Ponowić plik od początku?':`${extra.passLabel} · uruchomić z SD?`,
-        `${extra.file?`${extra.passLabel}. Sprawdź płytkę, narzędzie i mocowanie. Sterownik powtórzy wszystkie przejazdy z tego pliku.`:extra.first?'Pomiar Z jest zakończony. Sprawdź narzędzie, mocowanie i prześwit.':'Sprawdź położenie, narzędzie i mocowanie przed kolejnym plikiem.'} Sterownik uruchomi wrzeciono. Na końcu etapu narzędzie zaparkuje około 17 mm nad PCB. Sprawdź dostępny skok Z w górę. Pozostań przy fizycznym wyłączniku.`,
+        `${extra.file?`${extra.passLabel}. Sprawdź płytkę, narzędzie i mocowanie. Sterownik powtórzy wszystkie przejazdy z tego pliku.`:extra.first?(cnc.project_sd?.reusedMapId?'Czyszczenie użyje mapy Z ze Ścieżek. Sprawdź ten sam frez, mocowanie i prześwit.':'Pomiar Z jest zakończony. Sprawdź narzędzie, mocowanie i prześwit.'):'Sprawdź położenie, narzędzie i mocowanie przed kolejnym plikiem.'} Sterownik uruchomi wrzeciono. Na końcu etapu narzędzie zaparkuje około 17 mm nad PCB. Sprawdź dostępny skok Z w górę. Pozostań przy fizycznym wyłączniku.`,
         extra.file?'Ponów plik':'Start z SD', () => {
           const next=controller.cnc.value;
           return next.fresh&&next.transport==='wifi'&&next.state==='Idle'&&next.project_sd?.id===extra.cycle_id&&next.project_sd.file===extra.expected_file&&
@@ -436,6 +443,11 @@ function App() {
   const showingProfiles=mobile&&shownTab==='profiles';
   const profileConfirmation=showingProfiles&&!!request?.profilePage;
   const profileAux=profileConfirmation||profileDiscard;
+  const mechanicalProfile=['outline','drilling'].includes(profilePath[0]?.id);
+  const scrollProfile=mechanicalProfile||currentProfilePage.id==='calibration';
+  const profileCloseLabel=showingProfiles&&!profileAux&&scrollProfile
+    ? mechanicalProfile?'Zamknij widok profilu':'Zamknij kalibrację'
+    : undefined;
   const profileTitle=showingProfiles&&profilePath.length
     ? profileConfirmation?request.title:profileDiscard?'Odrzucić zmiany?':currentProfilePage.title
     : undefined;
@@ -470,7 +482,7 @@ function App() {
     : jogActive?{label:'Przerwij ruch',disabled:!controller.known.value,run:()=>controller.send({action:'jog_cancel'},true)}:null;
   const settingsOpen=mobile?settingsOpened||tab==='settings':tab==='settings';
   return <MobileLayoutContext.Provider value={mobile}><MobileStopContext.Provider value={stop}><main ref={shell} class={`shell compact ${mobile?'mobile-panel':''} ${cameraOpen?'camera-open':'camera-closed'} phase-${jobPhase}`}>
-    <Header mobile={mobile} back={mainBack} screenTitle={profileTitle} preparing={projectPreparing} onRequest={ask} cameraOpen={cameraOpen} onCamera={()=>setCameraOpen(!cameraOpen)} settingsOpen={settingsOpen}
+    <Header mobile={mobile} back={mainBack} profileCloseLabel={profileCloseLabel} screenTitle={profileTitle} preparing={projectPreparing} onRequest={ask} cameraOpen={cameraOpen} onCamera={()=>setCameraOpen(!cameraOpen)} settingsOpen={settingsOpen}
       onSettings={()=>openSettings()}/>
     {mobile&&<div class="pull-refresh-hint" hidden={!pullHint} data-ready={pullHint==='ready'} role="status">
       <IconRefresh size={18} aria-hidden="true"/>{{ready:'Puść, aby odświeżyć',pulling:'Przeciągnij, aby odświeżyć',refreshing:'Odświeżanie danych…'}[pullHint]}
@@ -493,7 +505,8 @@ function App() {
           {mobile&&(showingProfiles||profilePath.length>0)&&<div class="mobile-profile-frame" hidden={!showingProfiles}>
             <ProfileNavigation.Provider value={profileNav}>
               <div class="mobile-profile-body" hidden={profileAux}>
-                <MobilePages open={showingProfiles&&!profileAux} pageKey={currentProfilePage.id} bodyClass="mobile-profile-content">
+                <MobilePages open={showingProfiles&&!profileAux} pageKey={currentProfilePage.id} bodyClass="mobile-profile-content"
+                  scrollable={scrollProfile}>
                   <ProfileHub controller={controller} cnc={cnc} ask={ask}/>
                 </MobilePages>
               </div>

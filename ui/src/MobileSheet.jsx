@@ -61,11 +61,11 @@ export function MobileRow({label,value,icon:Icon,onClick,expanded,disabled,alert
   </button>;
 }
 
-export function MobilePages({open,children,pageKey,initialSelector,bodyClass='mobile-sheet-body'}) {
+export function MobilePages({open,children,pageKey,initialSelector,bodyClass='mobile-sheet-body',scrollable=false}) {
   const outer=useRef(null), windowRef=useRef(null), content=useRef(null);
   const [offsets,setOffsets]=useState([0]), [page,setPage]=useState(0);
   useLayoutEffect(()=>{
-    if(!open){setPage(0);return;}
+    if(!open||scrollable){setPage(0);return;}
     const body=content.current, frame=outer.current, area=windowRef.current;
     if(!body||!frame||!area)return;
     let initial=true;
@@ -104,8 +104,13 @@ export function MobilePages({open,children,pageKey,initialSelector,bodyClass='mo
     observer.observe(body);
     measure();
     return ()=>observer.disconnect();
-  },[open,pageKey,initialSelector]);
-  useLayoutEffect(()=>{if(windowRef.current)windowRef.current.scrollTop=offsets[page]??0;},[offsets,page,open]);
+  },[open,pageKey,initialSelector,scrollable]);
+  useLayoutEffect(()=>{
+    if(!scrollable&&windowRef.current)windowRef.current.scrollTop=offsets[page]??0;
+  },[offsets,page,open,scrollable]);
+  useLayoutEffect(()=>{
+    if(scrollable&&windowRef.current)windowRef.current.scrollTop=0;
+  },[pageKey,scrollable]);
   function reveal(event){
     if(offsets.length===1)return;
     const target=event.target;
@@ -117,14 +122,14 @@ export function MobilePages({open,children,pageKey,initialSelector,bodyClass='mo
     setPage(Math.max(0,next));
   }
   return <div ref={outer} class="mobile-paged">
-    <div ref={windowRef} class="mobile-page-window" onFocusIn={reveal}>
+    <div ref={windowRef} class={scrollable?'mobile-page-window mobile-natural-scroll':'mobile-page-window'} onFocusIn={scrollable?undefined:reveal}>
       <div ref={content} class={`${bodyClass} mobile-paged-content`}>{children}</div>
     </div>
-    <nav class="mobile-page-nav" aria-label="Strony panelu" hidden={offsets.length<2}>
+    {!scrollable&&<nav class="mobile-page-nav" aria-label="Strony panelu" hidden={offsets.length<2}>
       <button type="button" disabled={page===0} onClick={()=>setPage(page-1)} aria-label="Poprzednia strona"><IconChevronLeft size={18}/>Wstecz</button>
       <span role="status">{page+1} / {offsets.length}</span>
       <button type="button" disabled={page>=offsets.length-1} onClick={()=>setPage(page+1)} aria-label="Następna strona">Dalej<IconChevronRight size={18}/></button>
-    </nav>
+    </nav>}
   </div>;
 }
 

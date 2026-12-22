@@ -4,9 +4,15 @@ export function isolationComparison(report, limits, info, startXY) {
   const opt = report?.optimization;
   if (!opt || !report.checks?.passed || !report.millingMotion || !opt.beforeMotion) return null;
   const time = motion => formatMillingTime(millingSeconds(motion, limits, info, {startXY}));
+  const pair = key => [opt.beforeMotion[key], report.millingMotion[key]]
+    .map(n => n.toLocaleString('pl-PL', {maximumFractionDigits: 1})).join(' → ');
   return {
     commands: [opt.beforeCommands, report.commands].map(n => n.toLocaleString('pl-PL')).join(' → '),
     before: time(opt.beforeMotion), after: time(report.millingMotion),
+    ...(Number.isFinite(opt.beforeMotion.cuttingMm) && Number.isFinite(report.millingMotion.cuttingMm)
+      ? {distance: pair('cuttingMm'), entries: pair('entries'),
+         shared: (opt.commonLineMm || 0).toLocaleString('pl-PL', {maximumFractionDigits: 1})}
+      : {}),
     groundToEdge: opt.groundToEdge,
     tolerance: opt.simplifyMm ? opt.simplifyMm.toLocaleString('pl-PL',{maximumFractionDigits:4}) : null,
   };

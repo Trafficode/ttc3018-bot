@@ -25,9 +25,10 @@ export function FlowRun({item,controller,api,locked,onLoaded,onPrepare,onOpenZer
     catch(cause){setError(cause.message);}finally{setBusy(false);}
   }
   const loaded=progress?.loaded?.jobId===controller.cnc.value.job?.id && !progress?.requiresReload && !['failed','stopped'].includes(controller.cnc.value.job?.state);
+  if(item.cleanup)return <p class="project-hint">Otwórz Czyszczenie w projekcie PCB, aby sprawdzić wyspy i wykonać etap.</p>;
   return <section class="pcb-run" aria-label="Wykonanie PCB">
     <div class="pcb-run-heading"><strong>Wykonanie PCB</strong><span>{index} / {sequence.length} operacji</span></div>
-    <ol class="pcb-steps">{['isolation','drilling','outline'].filter(kind=>sequence.some(value=>value.kind===kind)).map((kind,phase)=><li key={kind} class={operation?.kind===kind ? 'current' : ''}><b>{phase+1}</b><span>{{isolation:'Ścieżki',drilling:'Otwory',outline:'Obrys'}[kind]}</span></li>)}</ol>
+    <ol class="pcb-steps">{['isolation','cleanup','drilling','outline'].filter(kind=>sequence.some(value=>value.kind===kind)).map((kind,phase)=><li key={kind} class={operation?.kind===kind ? 'current' : ''}><b>{phase+1}</b><span>{{isolation:'Ścieżki',cleanup:'Czyszczenie',drilling:'Otwory',outline:'Obrys'}[kind]}</span></li>)}</ol>
     <p class="pcb-material">Laminat {item.workflow.thicknessMm} mm{item.workflow.retention ? ` · ${item.workflow.retention==='skin' ? `warstwa ${item.workflow.skinMm} mm` : item.workflow.retention==='tabs' ? 'mostki' : 'na wylot'}` : ''} · jedno mocowanie</p>
     {!operation ? <p role="status"><IconCheck size={18}/>Wszystkie operacje zakończone przez sterownik. Oddzielenie i kontrola PCB pozostają ręczne.</p> : <>
       <h3><IconTool size={18}/>{operation.title}</h3><p>{operation.kind==='drilling' ? `${operation.holes} otworów · głębokość ${operation.depthMm.toFixed(2)} mm${operation.drillOverrunMm!==undefined ? ` · czubek ${operation.drillOverrunMm} mm w podkładzie` : ' z uwzględnieniem stożka wiertła'}` : `Głębokość ${operation.depthMm.toFixed(2)} mm${operation.passes ? ` · ${operation.passes} przejść` : ''}`}</p>

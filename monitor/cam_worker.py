@@ -38,20 +38,43 @@ def main():
                 raise ValueError("Silnik CAM zmienił się; oblicz ponownie.")
         requested = selected_operations(request["workflow"]) if (
             request.get("workflow")) else ["isolation"]
-        if "isolation" in requested:
+        cleaning = request.get("cleanup")
+        if cleaning:
+            from monitor.cam_finishing import generate_cleanup
+            original = (directory / "base.nc").read_bytes()
+            if hashlib.sha256(original).hexdigest() != request["baseSha256"]:
+                raise ValueError("Program izolacji został zmieniony.")
+            report, preview, content = generate_cleanup(
+                source, request["project"], request["profile"], request["clearanceMm"],
+                directory, cleaning, original.decode("ascii"))
+            ready = content is not None
+        elif "isolation" in requested:
             report, preview, content = generate(
                 source, request["project"], request["profile"],
                 request["clearanceMm"], directory,
                 allow_pad_trim=request.get("allowPadTrim") is True,
                 isolation_passes=request.get("isolationPasses", 1),
-                isolation_overlap_percent=request.get("isolationOverlapPercent"))
+                isolation_overlap_percent=request.get("isolationOverlapPercent"),
+                overcut_mm=request.get("overcutMm", 0))
             ready = content is not None
         else:
             report, preview = mechanical_preview(
                 source, request["project"], request["clearanceMm"], directory)
             content = None
             ready = True
-        if request.get("workflow"):
+        if cleaning:
+            area = {axis: [min(source_cam, target_cam) if index == 0 else max(source_cam, target_cam)
+                           for index, (source_cam, target_cam) in enumerate(zip(
+                               request["baseBounds"][axis], report["boundsMm"][axis]))]
+                    for axis in ("X", "Y")} if ready else None
+            report["probeArea"] = area
+            report["sequence"] = [{"file": "cleanup.nc", "kind": "cleanup",
+                                    "title": "Czyszczenie", "cleanup": cleaning,
+                                    "probeArea": area,
+                                    "zPreparation": "grid3", "depthMm": report["depthMm"]}]
+            report["material"] = request["workflow"]
+            report["operations"] = {"cleanup": "ready" if ready else "blocked"}
+        elif request.get("workflow"):
             from monitor.pcb_flow import mechanical_programs
             sequence, programs = mechanical_programs(
                 source, report["transform"], preview, request["workflow"],
@@ -80,7 +103,7 @@ def main():
                                             "isolation", "drilling", "outline")}
         (directory / "preview.json").write_text(json.dumps(preview))
         if content is not None:
-            (directory / "isolation.nc").write_text(content, encoding="ascii")
+            (directory / ("cleanup.nc" if cleaning else "isolation.nc")).write_bytes(content.encode("ascii"))
         result = {"state": "ready" if ready else "blocked",
                   "report": report}
     except Exception as error:

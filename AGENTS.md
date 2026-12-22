@@ -40,6 +40,26 @@ Require explicit approval bound to the exact CAM and review IDs before loading
 or probing. Remaining shorts, erased islands and severed conductors still block.
 Never implement this by globally ignoring geometry checks or faking tool width.
 
+Use common-line isolation for matching tool-width gaps between parallel
+copper edges. Deduplicate partial and reversed cuts at one depth before
+intentional joins. Preserve protected copper, distinct depths and overcuts.
+Validate the rounded sweep with tests/test_common_lines.py and the Tractor
+preview. See docs/development/cam-preparation.md.
+
+Reuse a signal groove as an interior pour edge only with matching native
+and measured clearances, verified Gerber ownership and mechanical inventory.
+Keep pad reliefs, mounting clearances and full width for required connections.
+Preserve a narrow strip with an independent full-width return on one
+verified body. Also allow a single attachment if it leads only to unused
+stock. Never use it to reach a pad, feed a track or connect two bodies.
+With a matching groove, join perpendicular thermal slots around rectangular
+pads using tangent moves. Replace the hooked ends of a clipped open side
+only when the full radial gap remains covered. Protect the spokes, other
+conductors and mechanical cuts. Do not cut floating stock just for being
+narrow. Keep optional cleanup separate.
+Validate rounded paths, including both lane counts, using
+`tests/test_pour_channels.py`. Never treat a floating remnant as a signal.
+
 An additional isolation pass widens outward only. Preserve the validated
 single-pass paths and never increase their copper loss, even with pad-trim
 approval. Suppress extra lanes where adjacent copper leaves too little room.

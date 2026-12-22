@@ -7,13 +7,18 @@ import {flowApi} from './PcbFlow.jsx';
 import {ProfilePanel} from './ProfilePanel.jsx';
 import {PcbNumber} from './PcbField.jsx';
 import {ProfileDeleteButton,ProfileNavigation,ProfilePageRow} from './ProfileNavigation.jsx';
-import {HelpNotes} from './FieldHelp.jsx';
+import {FieldHelp} from './FieldHelp.jsx';
+import './tool-editor.css';
 
 export const operationChoices = [{value:'isolation',label:'Ścieżki · frez V'},
   {value:'drilling',label:'Wiercenie otworów'}, {value:'outline',label:'Wycinanie obrysu'}];
 const names = {drilling:'Wiercenie',outline:'Obrys'};
 const basic = {drilling:['drillDiameterMm','drillFeed','drillOverrunMm'],
-  outline:['millDiameterMm','millFeed','millPlunge','stepDownMm']};
+  outline:['millDiameterMm','stepDownMm','millFeed','millPlunge']};
+const captions={
+  millFeed:'Posuw XY', millPlunge:'Posuw Z', stepDownMm:'Krok w osi Z',
+  drillFeed:'Posuw Z', drillOverrunMm:'W głąb podkładu', millOverrunMm:'W głąb podkładu'
+};
 
 function ProcessEditor({controller, profile, kind, ask, onDone}) {
   const nav=useContext(ProfileNavigation);
@@ -25,7 +30,7 @@ function ProcessEditor({controller, profile, kind, ask, onDone}) {
   const complete = profileValuesValid(values,kind) && basic[kind].every(key=>values[key]!=='' && values[key]!==undefined);
   useEffect(()=>()=>nav?.setDirty(false),[nav?.setDirty]);
   function change(key,value) { setValues({...values,[key]:value}); setConfirmed(false); setError(''); nav?.setDirty(true); }
-  const field = key => <PcbNumber key={key} name={key} value={values[key]} disabled={locked}
+  const field = (key,label=captions[key]) => <PcbNumber key={key} name={key} label={label} value={values[key]} disabled={locked}
     prefix={`profile-${kind}`} onChange={value=>change(key,value)}/>;
   async function save(event) {
     event.preventDefault();
@@ -53,38 +58,53 @@ function ProcessEditor({controller, profile, kind, ask, onDone}) {
       }
     }});
   }
-  return <form class="process-editor simple-process-editor" onSubmit={save}>
-    {profile&&<div class="profile-editor-actions"><ProfileDeleteButton disabled={locked} onClick={remove}/></div>}
-    <label>Nazwa profilu<input value={name} maxLength={60} required disabled={locked}
-      placeholder={kind==='drilling'?'Np. moje wiertła do PCB':'Np. frez płaski · FR4'}
-      onInput={event=>{setName(event.currentTarget.value);nav?.setDirty(true);}}/></label>
-    <HelpNotes id={`profile-${kind}-guide`} label={kind==='drilling'?'Zasady wiercenia':'Zasady wycinania'}>
-      <p class="pcb-help">Grubość laminatu podasz przy zleceniu. Ten profil działa niezależnie od frezu V.</p>
-      {kind==='drilling'?<p class="pcb-help">Głębokość to grubość PCB plus zagłębienie czubka w podkładzie. Uwzględnij czubek wiertła i zapas na nierówności. Zapewnij odpowiednio gruby podkład.</p>
-        :<p class="pcb-help">Dobierz długość ostrzy frezu oraz grubość podkładu do wycinanej płytki.</p>}
-      <p class="pcb-help">Wrzeciono pracuje na 100% skali sterownika.</p>
-    </HelpNotes>
-    {legacy && <p class="pcb-help">Zapis utworzy osobny profil. Starszy zestaw pozostanie dostępny.</p>}
-    <div class="pcb-form-grid">{basic[kind].map(field)}</div>
-    {kind==='drilling' && profile && profile.values.drillOverrunMm===undefined && <p class="pcb-help">Starszy profil doliczał stożek wiertła. Podaj teraz całe zagłębienie czubka w podkładzie i zapisz profil.</p>}
-    {kind==='outline' && <>
-      <RetentionSelect id="profile-outline-retention" value={values.retention} disabled={locked}
-        onChange={value=>change('retention',value)}/>
-      <div class="pcb-form-grid">
-        {values.retention!=='through' && field('remainingMm')}
-        {values.retention!=='skin' && field('millOverrunMm')}
+  const drilling=kind==='drilling';
+  return <form class="process-editor tool-editor" onSubmit={save}>
+    <label class="tool-name">Nazwa profilu
+      <input value={name} maxLength={60} required disabled={locked}
+        placeholder={drilling?'Np. wiertła do PCB':'Np. frez płaski · FR4'}
+        onInput={event=>{setName(event.currentTarget.value);nav?.setDirty(true);}}/>
+    </label>
+    {legacy&&<p class="pcb-help">Zapis utworzy osobny profil. Starszy zestaw pozostanie dostępny.</p>}
+    <section aria-labelledby="process-tool-title">
+      <div class="tool-section-title">
+        <h3 id="process-tool-title">{drilling?'Wiercenie':'Frezowanie obrysu'}</h3>
+        <FieldHelp id={`profile-${kind}-guide`} label={drilling?'Zasady wiercenia':'Zasady wycinania'}>
+          Grubość laminatu podasz przy zleceniu. {drilling?
+            'Uwzględnij stożek wiertła i zapas na nierówności. Zapewnij odpowiednio gruby podkład.':
+            'Dobierz długość ostrzy frezu oraz grubość podkładu do wycinanej płytki.'}
+        </FieldHelp>
+        <small>Wrzeciono 100%</small>
       </div>
-      {values.retention==='tabs' && <p class="pcb-help">Szerokość mostków dobierana automatycznie: {outlineDefault('tabWidthMm',values)} mm.</p>}
-      {values.retention==='through' && <p class="pcb-help">Cięcie bez mostków wymaga osobnego potwierdzenia mocowania przy zleceniu.</p>}
-    </>}
-    <label class="cam-confirm"><input type="checkbox" checked={confirmed} disabled={locked}
-      onChange={event=>setConfirmed(event.currentTarget.checked)}/>
-      <span>Parametry odpowiadają mojemu narzędziu i mocowaniu.</span></label>
-    {!complete && <p class="pcb-help">{kind==='drilling'?'Uzupełnij parametry wiercenia.':'Uzupełnij parametry obrysu.'}</p>}
-    {error && <p role="alert">{error}</p>}
-    <div class="button-row"><button type="submit" class="primary"
-      disabled={locked || !name.trim() || !confirmed || !complete}>Zapisz profil</button>
-      <button type="button" disabled={busy||!!controller.pending.value} onClick={()=>onDone()}>Anuluj</button></div>
+      <div class={`tool-fields ${kind}-fields`}>{basic[kind].map(key=>field(key))}</div>
+      {drilling&&<p class="pcb-help">Głębokość wiercenia to grubość PCB plus wejście czubka w podkład.</p>}
+      {drilling&&profile&&profile.values.drillOverrunMm===undefined&&<p class="pcb-help">Starszy profil doliczał stożek wiertła. Podaj teraz całe zagłębienie czubka w podkładzie i zapisz profil.</p>}
+    </section>
+    {!drilling&&<section aria-labelledby="process-release-title">
+      <div class="tool-section-title"><h3 id="process-release-title">Oddzielenie płytki</h3></div>
+      <div class="tool-fields release-fields">
+        <RetentionSelect id="profile-outline-retention" label="Sposób cięcia" value={values.retention} disabled={locked}
+          onChange={value=>change('retention',value)}/>
+        {values.retention!=='through'&&field('remainingMm',values.retention==='tabs'?'Grubość mostka':'Grubość warstwy')}
+        {values.retention!=='skin'&&field('millOverrunMm')}
+      </div>
+      {values.retention==='tabs'&&<p class="pcb-help">Automatyczna szerokość mostków · {outlineDefault('tabWidthMm',values).toLocaleString('pl-PL')} mm</p>}
+      {values.retention==='through'&&<p class="pcb-help">Cięcie bez mostków wymaga osobnego potwierdzenia mocowania przy zleceniu.</p>}
+    </section>}
+    <div class="tool-review">
+      <label class="cam-confirm"><input type="checkbox" checked={confirmed} disabled={locked}
+        onChange={event=>setConfirmed(event.currentTarget.checked)}/>
+        <span>Parametry odpowiadają mojemu narzędziu i mocowaniu.</span></label>
+      {!complete&&<p class="pcb-help">{drilling?'Uzupełnij parametry wiercenia.':'Uzupełnij parametry obrysu.'}</p>}
+      {error&&<p role="alert">{error}</p>}
+      <div class="tool-actions">
+        <button type="button" disabled={busy||!!controller.pending.value} onClick={()=>onDone()}>Anuluj</button>
+        <button type="submit" class="primary" disabled={locked||!name.trim()||!confirmed||!complete}>
+          {busy?'Zapisywanie…':'Zapisz profil'}
+        </button>
+      </div>
+    </div>
+    {profile&&<div class="tool-delete"><ProfileDeleteButton disabled={locked} onClick={remove}/></div>}
   </form>;
 }
 

@@ -76,13 +76,15 @@ class PcbProgress:
             or progress["loaded"]["jobId"] != job.get("id")))
         return progress
 
-    def load(self, item_id, payload, cnc, xy_offset=None):
+    def load(self, item_id, payload, cnc, xy_offset=None, *, cleanup_source=None, reuse_map=None):
         """Explicitly load only the next operation after tool/setup review."""
         with self.collection.lock, cnc.lock:
             recovery = cnc.status().get("project_recovery") or {}
             if recovery.get("camId") == item_id:
                 raise ValueError("Ten program ma zapis wznowienia. Otwórz przerwany etap.")
             item = self.collection.get(item_id)
+            if item.get("cleanup") and (not cleanup_source or cleanup_source != item["baseCamId"]):
+                raise ValueError("Uruchom czyszczenie w projekcie po wykonaniu Ścieżek.")
             accepted = require_pad_trim_acceptance(item, payload)
             if item.get("processProfile") and self.process_profiles:
                 self.process_profiles.assert_snapshot(item["processProfile"])
@@ -100,7 +102,7 @@ class PcbProgress:
             active = cnc.calibration.profiles.active
             program = self.collection.program(item_id, active,
                                               operation["file"])
-            if operation["kind"] != "isolation":
+            if operation["kind"] not in ("isolation", "cleanup"):
                 # Flat tools use explicit mechanical CAM parameters, not the
                 # V-bit width/depth calibration model. No axis setting changes.
                 cnc.action("profile_select", {"profile_id": "default"})
@@ -112,7 +114,7 @@ class PcbProgress:
                                                "surfaceSpreadMm", 0),
                                            "padTrimReviewId": (accepted or {}).get("reviewId"),
                                            "padTrimAcceptedId": (accepted or {}).get("reviewId"),
-                                           **operation})
+                                           **operation}, **({"reuse_map": reuse_map} if reuse_map else {}))
             progress["loaded"] = {"index": index, "session": self.session,
                                   "jobId": cnc.jobs.job_id}
             progress.pop("requiresReload", None)

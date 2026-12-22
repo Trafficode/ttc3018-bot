@@ -83,13 +83,98 @@ Boards that already require copper removal keep their original approval flow.
 
 For a TTC package with explicit ground permission and a matching Gerber
 readback, the worker can omit one closed loop surrounding the outer GND
-pour. The verified point and area must identify a single component whose
-outer ring covers at least 85% of the board area. Only its exterior is
-exempted from boundary coverage. The complete board edge must belong to
-that ground component after cutting. Inner holes, other lands and thermal
-reliefs remain subject to the isolation checks. Widening skips the matching
-outer shell and still checks the full two-lane result. An explicit V-score
-keeps its existing behavior. The final mechanical outline is unchanged.
+pour. The decision uses local geometry and connectivity. There is no
+minimum fraction of board area. The Gerber digest, area and interior point
+identify a unique conductor. Only verified ground can reach the board edge.
+The complete edge must then belong to that same GND component.
+
+For single-sided Tractor archives with an explicit mechanical inventory,
+automatic isolation can absorb unused stock before planning both lanes.
+GND takes priority. With `mergePours`, each internal island may instead join
+one adjacent, independently verified filled zone. When protected clearances
+split the candidate, CAM checks every piece against the same original zone.
+Only pieces with their own valid connection to that zone can join it.
+Ordinary signal pads and tracks alone never authorize growth. Explicitly
+retained islands, grouped clearances, protected fill areas and a V-score
+disable this operation.
+Mounting apertures keep their clearance. Pad flashes, thermal openings and
+all other conductors remain protected. A final check of the rounded NC sweep
+must preserve the original one-to-one connected regions, ownership and
+edge isolation. A failed trial discards the growth and replans the original
+copper. The final mechanical outline is unchanged.
+
+### Single groove along a filled zone
+
+Tractor supplies the actual zone values in `statistics.sharedPour` for one
+uncut zone. The worker checks its net against the Gerber witness. When
+the cutter width matches both native gaps, one contour around a conductor
+can also serve as the inside edge of the pour. Cutter centres follow the
+available clearance and straight common lines stay tangent to the lands.
+Standalone openings and mounting guards retain their cuts. When only part
+of an open contour serves a thermal relief, CAM keeps the local part if
+the cutter still sweeps the entire original cut inside the thermal gap.
+This includes the ends and turns. Otherwise it keeps the whole contour.
+A blind slot ends before its spoke. Non-ground pours retain the outer loop.
+
+When the thermal gap equals the calibrated groove, CAM can join pairs of
+perpendicular slots at a rectangular pad. Four tangent segments turn the
+cutter around the corner. Their nominal radius is half the groove width.
+The far endpoints stay clear of the spokes. On a side without a spoke, CAM
+can also join two turns with one straight cut. Both ends of the old side
+must come from the pad clipping boundary. The cutter must cover the old
+cut inside the radial gap. Ambiguous or obstructed turns keep their
+original cuts.
+
+CAM rounds tangent vertices away from the pad before testing clearance.
+Only the verified outer pour in the corner quadrants can use up to one NC
+coordinate unit (0.00001 mm) for rounding against faceted Gerber edges.
+The total rounding area must stay below 0.0001 mm². The final sweep must
+match those locations and preserve the original connected regions. This
+allowance does not apply to pads, spokes, other nets or mounting guards.
+Compare the plunge count and travel time when checking the result.
+
+The planner checks stock pockets from 0.04 mm² against the minimum fill
+width. The same two exceptions apply to ground and other verified pours.
+
+- A narrow strip may remain if both ends meet the same body through a
+  full-width path with all narrow strips removed.
+- A single narrow attachment may remain if it ends in unused copper.
+  The pocket must be clear of the original Gerber. Only the original pour
+  may touch the strip at its base. The rest must contain no designed
+  copper. A strip cannot feed a pad or bridge separate bodies.
+
+The test ignores point contacts and uses a 0.005 mm inset for numerical
+stability. Required connections still use the authored minimum width.
+Floating stock stays separate. Its local thickness alone does not trigger
+crosscuts. Optional cleanup considers the entire isolated region.
+
+The second lane skips the retained strips. The final check repeats the
+connectivity test on the rounded cutter sweep after widening and overcuts.
+It also verifies the retained strips, original conductors and mandatory
+cuts. Smaller corner remnants may follow the signal boundary directly.
+An unsuccessful candidate falls back to the contour planner.
+`optimization.sharedPour` records this selection. The merged island count
+only covers additional stock joins, excluding material already in the
+native zone. For old packages export again and prepare a new program.
+When the cutter is narrower than the zone gap, the ordinary contour planner
+can still grow a verified zone inside a cavity containing other conductors.
+It retains separate boundaries and respects the larger clearance.
+
+Tractor calls `monitor.copper_preview` offline using the same planning,
+lane, join and rounded XY sweep code. The supplied width is a simulation
+input. It never grants calibration, milling or reduced-pad acceptance.
+The reference is one isolation lane at one depth with no overlap or join
+extension. New workspaces use the same lane and join defaults. Existing
+jobs keep their settings. The 40 mm/min comparison feed is editable in
+Tractor. Its estimate includes slower corners, travel and plunges. It omits
+setup, optional cleanup, drilling and the board outline.
+
+The cyan overlay shows removable islands checked by the cleanup planner.
+The default area limit is 0.25 mm², with the extra width filter disabled.
+Changing the preview limit filters approved pieces locally. No material is
+removed in the preview. For production, check the tool width at the actual
+cleanup depth and prepare cleanup separately on the mill. The preview
+cannot predict physical Z errors, runout or a different machine recipe.
 
 Older versioned Tractor packages can simplify contours but retain edge
 isolation. Unversioned reference patterns preserve their original vertices.
@@ -99,6 +184,29 @@ command counts and estimated motion times before Z compensation, with the
 same travel settings. It also indicates whether GND reaches the edge.
 Use **Ponów przygotowanie** for stale results after a worker update.
 
+## Common-line isolation
+
+Start from the calibrated groove at the selected depth. The Tractor design
+gap and the measured groove must be matched manually. For example, a 0.24 mm
+gap between facing straight edges accepts a 0.24 mm groove. A 0.305 mm groove
+would remove intended copper. Inspect the reduced-pad result and resolve
+the mismatch before milling. Preview settings cannot calibrate a tool.
+
+Find parallel spans of the finished copper union, including holes, pads,
+tracks, thermal geometry and zone edges at any angle. Use a shared centreline
+only where the cutter fits and the guarded contour would miss the channel.
+Keep both sides of a wider channel. Split partial and reversed repetitions
+at intersections on the NC grid and merge consecutive segments. Keep the
+original endpoint joins, planned overcuts and separate depth passes.
+Trim a widening lane only where the complete cutter disk has been swept
+at this depth, coverage survives rounding and entries do not increase.
+
+Verify the emitted sweep, connected copper and planned reliefs. Run the
+common-line tests and compare both the default and wider-tool preview before
+releasing changes. Report common length per depth separately from total
+distance, entries, commands and estimated travel time. Compare like recipes
+and regenerate CAM from the latest manufacturing archive.
+
 ## Isolation travel
 
 The travel optimizer reorders whole contours and preserves their vertices.
@@ -106,12 +214,15 @@ Older signed V profiles may retain a finishing overlap value in their saved
 history. It has no effect on CAM. The percentage overlap of the optional
 outward widening lane still controls the distance between its parallel cuts.
 
-Reorder whole contours within each lane independently. Keep the first and
-last contour fixed in each block of at most 128. Use nearest neighbours and
-up to twelve 2-opt improvements, weighting XY distance plus 0.6 times the
-absolute Y displacement. Keep the original order unless the new order
-reduces total XY travel without increasing total Y travel. The order is
-the same at every depth. No shortcuts or near-coincident cuts are merged.
+Reorder whole contours within each lane independently. Work in blocks of
+up to 128 contours, then centre one more block on each boundary. This lets
+the planner shorten long lifts between adjacent blocks. Each operation
+keeps its first and last contours fixed. The lane endpoints and cutting
+directions stay unchanged. Use nearest neighbours and up to twelve 2-opt
+improvements, weighting XY distance plus 0.6 times the absolute Y displacement.
+Keep the original order unless the new order reduces total XY travel without
+increasing total Y travel. The order is the same at every depth. No shortcuts
+or near-coincident cuts are merged.
 
 The same paths feed the preview, NC readback, surface compensation and SD
 export. Drilling, board outlines and calibration samples are unchanged.

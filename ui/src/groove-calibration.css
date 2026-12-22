@@ -1,0 +1,46 @@
+.groove-current, .groove-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+.groove-current {
+  justify-content: space-between;
+  padding: 4px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.groove-current > div, .groove-result { display: grid; gap: 3px; }
+.groove-current span, .groove-result span { font-size: 13px; font-weight: 600; }
+.groove-current strong, .groove-result strong {
+  font-size: 22px;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.groove-current small, .groove-editor small { font-size: 13px; line-height: 1.4; color: var(--muted); }
+.groove-current #profile-clear-calibration { font-size: 13px; color: var(--red); }
+.groove-editor, .groove-form { display: grid; gap: 12px; min-width: 0; }
+.groove-options { display: grid; gap: 10px 14px; grid-template-columns: repeat(auto-fit,minmax(min(100%,152px),1fr)); }
+.groove-editor .app-select, .groove-editor .parameter-field { min-width: 0; margin: 0; }
+.groove-editor .parameter-field { display: grid; gap: 6px; font-size: 14px; }
+.groove-editor .app-select > button, .groove-editor input:not([type=checkbox]) { width: 100%; }
+.groove-editor input:not([type=checkbox]) { min-width: 0; font-size: 16px; }
+.groove-value > * { flex: 1 1 168px; }
+.groove-result { background: #e8f2eb; color: var(--green); padding: 10px 14px; border-radius: 6px; }
+.groove-form .profile-confirm-measurement { min-height: 36px; font-size: 14px; gap: 10px; }
+.groove-form .profile-confirm-measurement input[type=checkbox] { margin: 0; width: 20px; height: 20px; min-height: 20px; flex: none; }
+.groove-form .primary { justify-self: end; min-height: 44px; }
+.groove-form p { margin: 0; }
+.mobile-profile-content .groove-current { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 5px; }
+.mobile-profile-content #profile-clear-calibration { max-width: 102px; padding: 4px; white-space: normal; }
+.mobile-profile-content .groove-current > p { grid-column: 1/-1; }
+.mobile-profile-content .groove-options { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.mobile-profile-content .groove-options .parameter-field:only-child,
+.mobile-profile-content .groove-options > :last-child { grid-column: 1/-1; }
+.mobile-profile-content .groove-value { display: grid; }
+.mobile-profile-content .groove-result { grid-template-columns: 1fr auto; align-items: center; }
+.mobile-profile-content .groove-result small { grid-column: 1/-1; }
+.mobile-profile-content .groove-result strong { font-size: 19px; }
+.mobile-profile-content .groove-form .primary { width: 100%; }
+.mobile-profile-content .groove-form .profile-confirm-measurement { min-height: 44px; }
+.mobile-profile-content .groove-form { gap: 9px; }
+.mobile-profile-content .groove-editor { padding-bottom: max(10px,env(safe-area-inset-bottom)); }

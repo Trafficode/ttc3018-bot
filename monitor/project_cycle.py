@@ -105,6 +105,8 @@ class ProjectCycle:
         else:
             board = None
         area = {axis: bounds[axis][:] for axis in ("X", "Y")}
+        if stage == "cleanup" and not standalone:
+            area = flow["probeArea"]
         if mechanical:
             board = board or [area["X"][0], area["Y"][0],
                               area["X"][1], area["Y"][1]]
@@ -121,13 +123,21 @@ class ProjectCycle:
                    "distance": payload.get("distance", 10),
                    "perimeterOnly": perimeter, "mechanical": mechanical}
         probe_bounds = bounds if standalone else None
+        if stage == "cleanup" and not standalone and payload.get("reuseMapId"):
+            options["reuseMapId"] = payload["reuseMapId"]
         if "tool_change_id" in payload:
             cnc.lower_project_tool(payload["tool_change_id"], options, probe_bounds)
         else:
             self.start_probe(cnc, options, probe_bounds)
 
     def start_probe(self, cnc, options, bounds):
-        if bounds is not None:
+        if options.get("reuseMapId"):
+            if (self.record["stage"] != "cleanup" or self.record["measureOnly"]
+                    or not cnc.surface.valid or cnc.surface.map_id != options["reuseMapId"]
+                    or cnc.surface.job_id != cnc.jobs.job_id or cnc.surface.state != "completed"):
+                raise ValueError("Mapa Z zmieniła się przed startem czyszczenia.")
+            self.record["reusedMapId"] = cnc.surface.map_id
+        elif bounds is not None:
             cnc.surface.start(cnc, options, standalone_bounds=bounds,
                               standalone_outline=self.record["stage"] == "outline",
                               recoverable_miss=True)

@@ -22,7 +22,6 @@ OUTLINE_SETTINGS = ("outline_power", "outline_depth")
 MOTION_KEYS = ("acceleration", "junction_deviation")
 CONDITION_LIMITS = {"tip": (.01, .5), "angle": (10, 90), "feed": (1, 300),
                     "plunge": (1, 100), "power": (1, 1000)}
-GROOVE_AGREEMENT_MM = .02
 PROFILE_STRIP_WIDTHS = (.3, .5)
 PROFILE_TEST_OVERLAPS = (25, 50, 75)
 DEFAULT = {"id": "default", "name": "Domyślny", "model": None,
@@ -803,11 +802,7 @@ class ProfileStore:
             raise ValueError("Podaj liczbę torów i zakładkę zmierzonego rowka.")
         geometry = {"diameter_mm": used, "step_mm": used * (1 - overlap / 100) if passes == 2 else 0,
                     "passes": passes, "overlap_percent": overlap,
-                    "depth_passes": previous.get("depth_passes", 1),
-                    "strip_widths": list(PROFILE_STRIP_WIDTHS),
-                    "strips": [{"width": width, "orientation": orientation}
-                               for orientation in ("horizontal", "vertical")
-                               for width in PROFILE_STRIP_WIDTHS]}
+                    "depth_passes": previous.get("depth_passes", 1)}
         if "cut_passes" in previous:
             geometry["cut_passes"] = copy.deepcopy(previous["cut_passes"])
         if "motion" in previous:
@@ -834,56 +829,23 @@ class ProfileStore:
             raise ValueError("Test używa innej listy przejazdów.")
         if geometry.get("motion") != previous.get("motion"):
             raise ValueError("Test używa innych wspólnych ustawień dynamiki.")
-        method = payload.get("calibration_method")
-        legacy = not manual and "calibration_method" not in payload
-        if not legacy and method not in ("strip", "groove"):
-            raise ValueError("Wybierz metodę: z paska albo z rowka.")
-        strip = payload.get("measured_width")
-        total = payload.get("measured_groove")
-        if ((legacy or method == "strip") and strip is None) or (
-            (legacy or method == "groove") and total is None
+        if payload.get("calibration_method") != "groove" or any(
+            key in payload for key in ("measured_width", "width", "strip_orientation", "accept_disagreement")
         ):
-            raise ValueError("Wpisz pomiar dla wybranej metody.")
-        for value in (strip, total):
-            if value is None:
-                continue
-            if not finite(value) or not .01 <= value <= 3 or not math.isclose(
-                value * 100, round(value * 100), rel_tol=0, abs_tol=1e-7
-            ):
-                raise ValueError("Wpisz pomiar z krokiem 0,01 mm.")
-        width = payload.get("width")
-        selection = {}
-        if "strips" in geometry and (not manual or strip is not None):
-            orientation = payload.get("strip_orientation")
-            if not finite(width) or not any(
-                item["width"] == width and item["orientation"] == orientation
-                for item in geometry["strips"]
-            ):
-                raise ValueError("Wybierz szerokość i kierunek zmierzonego paska.")
-            selection = {"width": width, "strip_orientation": orientation}
-        strip_data, groove_data = {}, {}
-        inferred = measured_single = None
-        if strip is not None:
-            if not finite(width) or width not in geometry["strip_widths"]:
-                raise ValueError("Wybierz nominalną szerokość zmierzonego paska.")
-            strip_data = {"width": width, "measured_width": strip}
-            inferred = strip_diameter({**trial, **strip_data})
-        if total is not None:
-            step = geometry["step_mm"]
-            measurement = {"total_mm": total, "step_mm": step}
-            measured_single = measured_groove_diameter(measurement, geometry)
-            if method == "groove" and step > 0 and payload.get("groove_continuous") is not True:
-                raise ValueError("Potwierdź, że oba przejazdy tworzą jeden ciągły rowek.")
-            groove_data = {"groove_measurement": measurement}
-        if inferred is not None and measured_single is not None and not math.isclose(
-            measured_single, inferred, rel_tol=0, abs_tol=GROOVE_AGREEMENT_MM + 1e-9
-        ) and (legacy or payload.get("accept_disagreement") is not True):
-            raise ValueError("Pomiary są rozbieżne. Potwierdź użycie wybranej metody.")
-        if legacy:
-            observation = {**trial, **selection, **strip_data, **groove_data}
-        else:
-            observation = {**trial, **selection, "calibration_method": method,
-                           **(strip_data if method == "strip" else groove_data)}
+            raise ValueError("Kalibracja wymaga pomiaru rowka. Odśwież panel.")
+        total = payload.get("measured_groove")
+        if not finite(total) or not .01 <= total <= 3 or not math.isclose(
+            total * 100, round(total * 100), rel_tol=0, abs_tol=1e-7
+        ):
+            raise ValueError("Wpisz szerokość rowka z krokiem 0,01 mm.")
+        step = geometry["step_mm"]
+        if step > 0 and payload.get("groove_continuous") is not True:
+            raise ValueError("Potwierdź, że oba przejazdy tworzą jeden ciągły rowek.")
+        observation = {**trial, "calibration_method": "groove",
+                       "groove_measurement": {"total_mm": total, "step_mm": step}}
+        # Older test records can include the nominal coupon width at the top level.
+        for field in ("width", "strip_orientation", "measured_width"):
+            observation.pop(field, None)
         profile = {"name": previous["name"], **fit_profile([observation]),
                    "observations": [observation], "depth": trial["depth"]}
         profile.update({key: previous[key] for key in (*OPTIONAL_FEEDS, *OUTLINE_SETTINGS,
@@ -893,10 +855,9 @@ class ProfileStore:
         if "depth_passes" in previous:
             profile["depth_passes"] = previous["depth_passes"]
         validate_depth(profile["depth"], profile["model"])
-        if legacy or method == "groove":
-            profile["groove_verification"] = {
-                "evidence": groove_evidence(profile), "diameter_mm": groove_width(profile),
-                "confirmed_at": datetime.now(timezone.utc).isoformat()}
+        profile["groove_verification"] = {
+            "evidence": groove_evidence(profile), "diameter_mm": groove_width(profile),
+            "confirmed_at": datetime.now(timezone.utc).isoformat()}
         return profile
 
     def select(self, profile_id):
@@ -958,7 +919,12 @@ class ProfileStore:
         """A finished file must already contain XY generated by matching CAM."""
         if self.error:
             raise ValueError(self.error)
-        check_cam_program(self.active, program, payload)
+        active = self.active
+        flow = program.get("pcb_flow") or {}
+        if flow.get("kind") == "cleanup":
+            from monitor.isolation import cleanup_profile
+            active = cleanup_profile(active, flow["cleanup"])
+        check_cam_program(active, program, payload)
 
 # ---------------------------------------------------------------------------
 # end of file

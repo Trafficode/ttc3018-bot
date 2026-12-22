@@ -542,10 +542,17 @@ class Controller:
                 self._close(str(error))
                 raise RuntimeError(str(error)) from error
 
-    def load_flow_program(self, payload, operation):
+    def load_flow_program(self, payload, operation, *, reuse_map=None):
         """Attach trusted workflow metadata only through the internal loader."""
         with self.lock:
-            self.action("job_load", payload)
+            if reuse_map:
+                if (operation["kind"] != "cleanup" or not self.surface.valid
+                        or self.surface.map_id != reuse_map or self.surface.job_id != self.jobs.job_id
+                        or any(abs(a-b) > .002 for a, b in zip(live_offset(self._line("$#")), self.surface.offset))):
+                    raise ValueError("Mapa Z zmieniła się. Zmierz Z ponownie.")
+                self.action("job_load", payload, reuse_map=reuse_map)
+            else:
+                self.action("job_load", payload)
             self.probe.completed_job_id = None
             self.jobs.program["pcb_flow"] = operation
 
@@ -671,7 +678,7 @@ class Controller:
         execution = compensate_program(source, surface, travel=travel)
         profile = self.calibration.profiles.active if source.get("cam_profile") else None
         execution = prepare_passes(source, execution, surface, travel, (0,0), profile)
-        if old["stage"] in ("drilling", "isolation"):
+        if old["stage"] in ("drilling", "isolation", "cleanup"):
             execution = append_tool_return(execution, surface, travel, old["datum"])
         tracks = track_checkpoints(source, execution)
         if [(t["first"],t["last"]) for t in tracks] != [(t["first"],t["last"]) for t in old["tracks"]]:
@@ -758,7 +765,7 @@ class Controller:
                      saved["job_id"], saved["stage"], first, saved["map_id"])
         return result
 
-    def action(self, action, payload, *, project_cycle=False):
+    def action(self, action, payload, *, project_cycle=False, reuse_map=None):
         """Exclude all other senders while a probe owns the serial stream."""
         with self.lock:
             if (self.project_cycle.active() and self.project_cycle.record["phase"] == "tool_lowering"
@@ -948,7 +955,7 @@ class Controller:
                     raise
             if action == "probe_polarity":
                 return self._probe_polarity(payload)
-            return self._action(action, payload, project_cycle=project_cycle)
+            return self._action(action, payload, project_cycle=project_cycle, reuse_map=reuse_map)
 
     def check_project_datum(self):
         """Project jobs require the explicit, still-live material setup."""
@@ -1071,7 +1078,7 @@ class Controller:
             self.surface.invalidate("Zmiana polaryzacji sondy.")
             self.calibration.invalidate("Zmiana polaryzacji sondy.")
 
-    def _action(self, action, payload, *, project_cycle=False):
+    def _action(self, action, payload, *, project_cycle=False, reuse_map=None):
         """Perform one manual command; failures close and never retry USB."""
         runner = (self.calibration.runner if self.calibration.runner.active()
                   else self.jobs)
@@ -1113,7 +1120,10 @@ class Controller:
             program = parse_program(payload.get("name"), payload.get("content"))
             with self.lock:
                 self.jobs.load(program)
-                self.surface.invalidate("Wczytano inny plik.")
+                if reuse_map and self.surface.valid and self.surface.map_id == reuse_map:
+                    self.surface.job_id = self.jobs.job_id
+                else:
+                    self.surface.invalidate("Wczytano inny plik.")
             return
         if action == "job_start":
             with self.lock:
@@ -1240,7 +1250,7 @@ class Controller:
                     datum = self.project_datum
                     if not datum or datum["id"] != flow.get("datumId"):
                         raise ValueError("Zero X/Y projektu zmieniło się przed startem.")
-                    if not native_sd and flow["kind"] in ("isolation", "drilling"):
+                    if not native_sd and flow["kind"] in ("isolation", "cleanup", "drilling"):
                         execution = append_tool_return(execution, surface, travel, datum)
                 if flow and flow["kind"] == "drilling":
                     # New profiles declare the entire tip overrun. Their user

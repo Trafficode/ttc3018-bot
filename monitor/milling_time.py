@@ -52,9 +52,10 @@ def sd_timing(program, start_z, motion, info):
     return samples
 
 
-def milling_motion(program):
+def milling_motion(program, *, cut_by_feed=None):
     """Keep the parts that depend on global travel settings separate from cut time."""
     fixed_seconds = 0
+    cutting_xy = 0
     xy_travel = 0
     fixed_rapid_z = 0
     entries = 0
@@ -89,6 +90,11 @@ def milling_motion(program):
             if old_z is not None and new_z is not None and old_z < 0 < new_z:
                 fixed_rapid_z -= old_z
         elif motion == 1 and any(delta.values()):
+            if old_z is not None and old_z < 0:
+                length = math.hypot(delta["X"], delta["Y"])
+                cutting_xy += length
+                if cut_by_feed is not None and length:
+                    cut_by_feed[feed] = cut_by_feed.get(feed, 0) + length
             if old_z is not None and new_z is not None and old_z > 0 > new_z:
                 # Measured from the nominal PCB surface. Add the station's
                 # starting height when presenting the estimate.
@@ -98,6 +104,7 @@ def milling_motion(program):
             fixed_seconds += math.hypot(*delta.values()) * 60 / feed
         position = target
     return {"fixedSeconds": fixed_seconds, "xyTravelMm": xy_travel,
+            "cuttingMm": round(cutting_xy, 4),
             "fixedRapidZMm": fixed_rapid_z, "entries": entries,
             "entrySecondsPerMm": entry_seconds_per_mm, "firstXY": first_xy,
             "stops": len(stops)}

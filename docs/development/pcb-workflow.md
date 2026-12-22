@@ -13,7 +13,9 @@ The immutable CAM request captures independent tool profiles and setup values.
 V-bit calibration is required only for isolation. The project uses one measured
 thickness and shared X/Y; a profile selector appears only when needed.
 
-In **Ścieżki**, choose one pass or two passes with 50% or 75% overlap.
+In **Ścieżki**, new workspaces default to one lane with no junction
+extension and zero overlap. Check previously saved settings before
+comparing with Tractor. For a wider cut, choose two lanes with 50% or 75% overlap.
 The second pass moves outward by 50% or 25% of the measured cutting width,
 respectively. Tight areas may omit the extra pass. Changing the overlap
 requires new CAM and a new review if copper removal needs acceptance.

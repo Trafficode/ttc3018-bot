@@ -526,6 +526,16 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(order_isolation_paths([]), [])
         self.assertCountEqual(order_isolation_paths(loops * 20), loops * 20)
 
+    def test_isolation_travel_can_shorten_a_lift_across_a_block_boundary(self):
+        from monitor.cam_geometry import order_isolation_paths
+        # Both adjacent blocks are individually sorted. Their fixed end
+        # points would send the tool back from row 149 to row 127.
+        rows = [*range(127), 149, *range(127, 149), 150]
+        paths = [[(0, y), (1, y)] for y in rows]
+        route = order_isolation_paths(paths)
+        self.assertEqual(route, [[(0, y), (1, y)] for y in range(151)])
+        self.assertEqual([p[0][1] for p in paths], rows)
+
     def test_legacy_overlap_has_no_effect_on_either_lane(self):
         primary = None
         for lanes in (1, 2):

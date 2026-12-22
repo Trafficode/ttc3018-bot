@@ -1,21 +1,20 @@
 import {useEffect,useRef,useState} from 'preact/hooks';
-import {IconAlertCircleFilled,IconCircuitGround,IconGridDots,IconCut,IconChevronLeft,IconDotsVertical,IconDoorExit,IconRefresh,IconFileImport,IconFolder,IconFocus2,IconPlayerPlay} from '@tabler/icons-preact';
+import {IconAlertCircleFilled,IconBrush,IconCircuitGround,IconGridDots,IconCut,IconChevronLeft,IconDotsVertical,IconDoorExit,IconRefresh,IconFileImport,IconFolder,IconFocus2,IconPlayerPlay} from '@tabler/icons-preact';
 import {PcbNumber} from './PcbField.jsx';
 import {AppSelect} from './AppSelect.jsx';
 import {flowApi} from './PcbFlow.jsx';
 import {ProjectRecovery} from './ProjectRecovery.jsx';
 import {ProjectOperation} from './ProjectOperation.jsx';
-import {canEditStock} from './project-setup.js';
+import {canEditStock,projectCapabilities} from './project-setup.js';
 import {outlineSlots} from './outline-preview.js';
 import {MobileDisclosure,MobileRow,MobileSheet} from './MobileSheet.jsx';
 import './project-flow.css';
 
 export const projectStages=[{id:'isolation',label:'Ścieżki',title:'Frezowanie izolacyjne',icon:IconCircuitGround},
+  {id:'cleanup',label:'Czyszczenie',title:'Usuwanie wysp miedzi',icon:IconBrush},
   {id:'drilling',label:'Otwory',title:'Otwory THT',icon:IconGridDots},
   {id:'outline',label:'Obrys',title:'Wycięcie PCB',icon:IconCut}];
-const legacyCapabilities={isolation:{available:true},outline:{available:true},
-  drilling:{available:false,reason:'Wyślij ponownie projekt z aktualnego Tractora, aby rozpoznać otwory THT.'}};
-const phaseText=stage=>stage?.done?'Wykonano':stage?.stale?'Do przygotowania':stage?.state==='running'?'Przygotowanie':stage?.zReady?'Z gotowe':stage?.state==='ready'?(stage.report?.padTrimReview?.requiresAcceptance?'Zmiana padów':'Pomiar Z'):stage?.state==='failed'||stage?.state==='blocked'?'Problem':'Do wykonania';
+const phaseText=stage=>stage?.report?.cleanup?.removed===0?'Do pominięcia':stage?.done?'Wykonano':stage?.stale?'Do przygotowania':stage?.state==='running'?'Przygotowanie':stage?.zReady?'Z gotowe':stage?.state==='ready'?(stage.report?.cleanup?'Podgląd gotowy':stage.report?.padTrimReview?.requiresAcceptance?'Zmiana padów':'Pomiar Z'):stage?.state==='failed'||stage?.state==='blocked'?'Problem':'Do wykonania';
 
 export function ProjectPanel({controller,ask,onManual,onPreparing,onMove,onOpenProfiles,onProbeSettings,mobile=false,mobileBrowsing,onMobileBrowsing,visible=true,refreshRevision=0}){
   const [packages,setPackages]=useState([]),[toolStore,setToolStore]=useState(null);
@@ -23,7 +22,7 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove,onOpenP
   const [desktopBrowsing,setDesktopBrowsing]=useState(true);
   const browsing=mobile?mobileBrowsing:desktopBrowsing;
   const setBrowsing=mobile?onMobileBrowsing:setDesktopBrowsing;
-  const [sourceGeometry,setSourceGeometry]=useState(null),[sourceError,setSourceError]=useState('');
+  const [preview,setPreview]=useState(null),[sourceError,setSourceError]=useState('');
   const [sourceRevision,setSourceRevision]=useState(0);
   const [through,setThrough]=useState(false);
   const [setupPage,setSetupPage]=useState(null);
@@ -38,8 +37,10 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove,onOpenP
   const choices=workspace?.profiles||{}, run=loadedRun?.id===setupId?loadedRun:null;
   const thickness=workspace?.thicknessMm==null?'':String(workspace.thicknessMm);
   const grid={columns:workspace?.columns??5,rows:workspace?.rows??5};
-  const isolationOverlapPercent=workspace?.overlap??50;
-  const isolation={isolationPasses:isolationOverlapPercent?2:1,isolationOverlapPercent};
+  const isolationOverlapPercent=workspace?.overlap??0;
+  const isolation={isolationPasses:isolationOverlapPercent?2:1,isolationOverlapPercent,overcutMm:workspace?.overcutMm??0};
+  const cleanup=workspace?.cleanup??{depthMm:.1,feed:60,plunge:20,maxWidthMm:.15,maxAreaMm2:.25,passes:1};
+  const base=run?.stageStates?.isolation;
   const revision=workspace?.revision, commandRevision=cnc.command_revision;
   function api(url,options){
     if(options?.body) options={...options,body:JSON.stringify({...JSON.parse(options.body),
@@ -64,7 +65,8 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove,onOpenP
   const setKind=stage=>{if(stage!==kind)update({stage});};
   const source=packages.find(value=>value.id===selected);
   const cad=source?.files.filter(file=>file.kind==='cad')||[];
-  const capabilities=cad[0]?.machining?.stages||legacyCapabilities;
+  const sourceGeometry=preview?.packageId===selected?preview?.geometry:null;
+  const capabilities=projectCapabilities(cad[0]?.machining,sourceGeometry,sourceError);
   const vProfiles=(cnc.calibration_profiles?.profiles||[]).filter(profile=>profile.model&&profile.depth!==undefined);
   const available=stage=>stage==='isolation'?vProfiles:(toolStore?.profiles||[]).filter(profile=>!profile.kind||profile.kind===stage);
   const profile=stage=>available(stage).find(value=>value.id===(choices[stage]??run?.stageStates?.[stage]?.profile?.id)) || available(stage).find(value=>value.id===(stage==='isolation'?cnc.calibration_profiles?.selected?.id:toolStore?.activeByKind?.[stage])) || available(stage)[0];
@@ -81,7 +83,15 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove,onOpenP
   useEffect(()=>{
     if(!visible||browsing||!setupId){setSetupPage(null);setProjectOptions(false);}
   },[visible,browsing,setupId]);
-  useEffect(()=>{setSourceGeometry(null);setSourceError('');if(!selected||browsing)return;let alive=true;api(`/api/pcb-projects/preview?packageId=${selected}`).then(r=>r.json()).then(v=>{if(alive)setSourceGeometry(v);}).catch(cause=>{if(alive)setSourceError(cause.message);});return()=>{alive=false;};},[selected,browsing,sourceRevision]);
+  useEffect(()=>{
+    setPreview(null);setSourceError('');
+    if(!selected||browsing)return;
+    let alive=true;
+    api(`/api/pcb-projects/preview?packageId=${selected}`).then(r=>r.json())
+      .then(geometry=>{if(alive)setPreview({packageId:selected,geometry});})
+      .catch(cause=>{if(alive)setSourceError(cause.message);});
+    return()=>{alive=false;};
+  },[selected,browsing,sourceRevision]);
   function confirmXY(){
     if(controller.manualReady.value&&setupId)submit('/api/pcb-projects/xy',{setupId,mode:'set',position:[...cnc.position],confirmed:true});
   }
@@ -109,10 +119,10 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove,onOpenP
     update({thicknessMm:number});
   }
   function prepare(stageId){
-    const chosen=profile(stageId);
+    const chosen=profile(stageId==='cleanup'?'isolation':stageId);
     if(!source||!readyStock||!chosen||!setupId)return;
     submit('/api/pcb-projects/prepare',{packageId:selected,setupId,stage:stageId,thicknessMm:Number(thickness),
-      profileId:chosen.id,fingerprint:chosen.fingerprint,confirmedThroughCut:through,...(stageId==='isolation'?isolation:{})});
+      profileId:chosen.id,fingerprint:chosen.fingerprint,confirmedThroughCut:through,...(stageId==='cleanup'?{...isolation,cleanup}:stageId==='isolation'?isolation:{})});
   }
   function changeBoard(finish){
     if(lifecycleBlocker||!setupId)return;
@@ -139,7 +149,7 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove,onOpenP
         item.builtin?'Wbudowany projekt':`${item.project.side} · ${new Date(item.receivedAt).toLocaleDateString('pl-PL')}`}</span>
     </button>)}</div>;
     return <section class="pcb-projects"><div class="project-list-heading"><h2>{mobile?'Projekty':'Projekty PCB'}</h2><button type="button" aria-label="Odśwież projekty" disabled={locked} onClick={refreshSources}><IconRefresh size={18}/></button></div>
-      {!mobile&&<p class="project-hint">Projekt zawiera ścieżki, otwory THT i obrys.</p>}
+      {!mobile&&<p class="project-hint">Etapy PCB obejmują ścieżki, opcjonalne czyszczenie, otwory THT i obrys.</p>}
       {recoveryView}
       {projectList(mobile?projects.slice(0,3):projects)}
       {mobile&&projects.length>3&&<MobileDisclosure label="Wszystkie projekty" value={projects.length} icon={IconFolder} visible={visible}>{projectList(projects)}</MobileDisclosure>}
@@ -147,8 +157,13 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove,onOpenP
       {mobile?<MobileRow label="Plik NC" icon={IconFileImport} onClick={onManual} disabled={locked}/>:<button type="button" class="text-button manual-import" disabled={locked} onClick={onManual}><IconFileImport size={17}/>Import pojedynczego pliku NC</button>}
     </section>;
   }
-  const chosen=profile(kind),capability=capabilities[kind];
-  const profileError=(kind!=='isolation'&&toolStore?.error) || (!chosen?'Brak przygotowanego profilu dla tego etapu.':kind==='drilling'&&chosen.values?.drillOverrunMm===undefined?'Profil wiercenia wymaga aktualizacji przed użyciem.':'');
+  const cleaning=kind==='cleanup';
+  const chosen=profile(cleaning?'isolation':kind);
+  const baseReady=base?.state==='ready'&&!base.stale&&!base.report?.vOutline&&
+    base.profile?.fingerprint===chosen?.fingerprint&&Object.entries(isolation).every(([k,v])=>base[k]===v);
+  const capability=cleaning?{available:baseReady,reason:base?.report?.vOutline?
+    'Wybierz osobny etap Obrys zamiast obrysu frezem V.':'Najpierw przygotuj aktualny podgląd Ścieżek.'}:capabilities[kind];
+  const profileError=(!cleaning&&kind!=='isolation'&&toolStore?.error) || (!chosen?'Brak przygotowanego profilu dla tego etapu.':kind==='drilling'&&chosen.values?.drillOverrunMm===undefined?'Profil wiercenia wymaga aktualizacji przed użyciem.':'');
   const boardActions=[
     {label:'Zacznij od nowa',icon:IconRefresh,finish:false},
     {label:'Zakończ projekt',icon:IconDoorExit,finish:true},
@@ -189,11 +204,11 @@ export function ProjectPanel({controller,ask,onManual,onPreparing,onMove,onOpenP
         initialSelector={setupPage&&setupPage!=='overview'?`#project-setup-${setupPage}`:undefined}>
         {setupPage&&visible&&setup}
       </MobileSheet></>:setup}
-    <nav class="project-stage-tabs" aria-label="Etapy PCB" role="tablist">{projectStages.map(({id,label,icon:Icon},index)=><button type="button" id={`stage-${id}`} role="tab" tabIndex={kind===id?0:-1} aria-selected={kind===id} aria-controls="project-stage-panel" disabled={locked&&kind!==id} onClick={()=>setKind(id)} onKeyDown={event=>{if(controller.active.value)return;const target=event.key==='Home'?0:event.key==='End'?2:event.key==='ArrowRight'?(index+1)%3:event.key==='ArrowLeft'?(index+2)%3:null;if(target!==null){event.preventDefault();setKind(projectStages[target].id);document.getElementById(`stage-${projectStages[target].id}`)?.focus();}}}><Icon size={20}/><strong>{label}</strong>{!mobile&&<small>{phaseText(run?.stageStates?.[id])}</small>}</button>)}</nav>
+    <nav class="project-stage-tabs" aria-label="Etapy PCB" role="tablist">{projectStages.map(({id,label,icon:Icon},index)=><button type="button" id={`stage-${id}`} role="tab" tabIndex={kind===id?0:-1} aria-selected={kind===id} aria-controls="project-stage-panel" disabled={locked&&kind!==id} onClick={()=>setKind(id)} onKeyDown={event=>{if(controller.active.value)return;const target=event.key==='Home'?0:event.key==='End'?projectStages.length-1:event.key==='ArrowRight'?(index+1)%projectStages.length:event.key==='ArrowLeft'?(index+projectStages.length-1)%projectStages.length:null;if(target!==null){event.preventDefault();setKind(projectStages[target].id);document.getElementById(`stage-${projectStages[target].id}`)?.focus();}}}><Icon size={20}/><strong>{label}</strong>{!mobile&&<small>{id==='cleanup'&&!run?.stageStates?.cleanup?'Opcjonalnie':phaseText(run?.stageStates?.[id])}</small>}</button>)}</nav>
     <div id="project-stage-panel" role="tabpanel" aria-labelledby={`stage-${kind}`}>
       {cad.length!==1&&<p role="alert">Prześlij z Tractora jedną paczkę projektu PCB.</p>}
-       <ProjectOperation key={`${setupId}-${kind}`} controller={controller} ask={ask} api={api} setupId={setupId} stageId={kind} stage={stage} busy={busy} xyReady={!!run?.xyReady} grid={grid} onGrid={update} edgeMidpoints={workspace?.edgeMidpoints||false} onEdgeMidpoints={value=>update({edgeMidpoints:value})} isolation={isolation} onIsolationOverlap={value=>update({overlap:value})} through={through} sourceGeometry={sourceGeometry} platedSlots={outlineSlots(cad[0]?.machining,source.project.side,sourceGeometry)} sourceError={sourceError} profile={chosen} thickness={thickness} capability={capability} profileError={profileError} prepare={()=>prepare(kind)} onProfile={id=>update({profileId:id})} profiles={available(kind)} onMove={onMove} mobile={mobile} visible={visible} throughControl={throughControl} delivery={delivery}
-         onPreparation={openPreparation} onOpenProfiles={()=>onOpenProfiles(kind)} onProbeSettings={onProbeSettings}
+       <ProjectOperation key={`${setupId}-${kind}`} controller={controller} ask={ask} api={api} setupId={setupId} stageId={kind} stage={stage} busy={busy} xyReady={!!run?.xyReady} grid={grid} onGrid={update} edgeMidpoints={workspace?.edgeMidpoints||false} onEdgeMidpoints={value=>update({edgeMidpoints:value})} isolation={isolation} cleanup={cleanup} baseDone={baseReady&&base?.done} skipCleaning={()=>setKind(capabilities.drilling?.available?'drilling':'outline')} onIsolationOverlap={value=>update({overlap:value})} through={through} sourceGeometry={sourceGeometry} platedSlots={outlineSlots(cad[0]?.machining,source.project.side,sourceGeometry)} sourceError={sourceError} profile={chosen} thickness={thickness} capability={capability} profileError={profileError} prepare={()=>prepare(kind)} onProfile={id=>update({profileId:id})} profiles={available(kind)} onMove={onMove} mobile={mobile} visible={visible} throughControl={throughControl} delivery={delivery}
+         onPreparation={openPreparation} onOpenProfiles={()=>onOpenProfiles(cleaning?'isolation':kind)} onProbeSettings={onProbeSettings}
          onReloadSource={()=>setSourceRevision(value=>value+1)}/>
       {error&&<p role="alert">{error}</p>}
     </div>

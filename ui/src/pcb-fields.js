@@ -23,6 +23,7 @@ export const pcbFields={
 };
 export const initialProcessValues={skinMm:.2,uncertaintyMm:.05,backingMm:'',breakthroughMm:.2,drillPointAngleDeg:118,drillFeed:'',drillPower:'',millFeed:'',millPlunge:'',millPower:'',stepDownMm:'',cuttingLengthMm:'',tabWidthMm:3,tabHeightMm:.3,retention:'skin',clearanceMm:3,millDiameterMm:1};
 export const fineFeedPresets=Array.from({length:11},(_,index)=>10+index);
+export const fineDepthPresets=Array.from({length:20},(_,index)=>(index+1)/100);
 export const pcbPresets={
   thicknessMm:[.6,.8,1,1.2,1.5,1.6,2,2.4], skinMm:[.15,.2,.25,.3,.4,.5],
   uncertaintyMm:[.02,.03,.05,.08,.1,.15,.2], backingMm:[2,3,5,8,10,15,20],
@@ -38,7 +39,7 @@ export const pcbPresets={
   millPower:[100,200,300,400,500,600,700,800,900,1000],
   drillDiameterMm:[0,.3,.4,.5,.6,.7,.8,.9,1,1.1,1.2,1.5,2,2.5,3,4],
   millDiameterMm:[.5,.6,.8,1,1.2,1.5,2,2.5,3],
-  stepDownMm:[.02,.05,.1,.15,.2,.25,.3,.4,.5],
+  stepDownMm:[...fineDepthPresets.filter(value=>value>=pcbFields.stepDownMm.min),.25,.3,.4,.5],
   cuttingLengthMm:[1,1.5,2,3,4,5,6,8,10,12,15],
   tabWidthMm:[2,2.5,3,4,5,6], tabHeightMm:[.2,.25,.3,.4,.5,.6,.8]
 };

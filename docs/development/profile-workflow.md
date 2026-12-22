@@ -66,16 +66,13 @@ before marking the job complete. After an interrupted write or lost link, it
 restores the saved original values on the next verified Idle connection.
 Saving a profile only updates the stored profile.
 
-Calibration is tied to the most recent completed test for the exact profile
-revision. The operator selects the strip by width and orientation, then enters
-the copper strip or full groove measurement at 0.01 mm resolution. A strip
-estimates the effective width from the planned spacing between the two sides. A single-pass groove gives
-the width directly. For two passes, the operator confirms that they form one
-continuous groove and the panel subtracts the planned offset between paths.
-The second measurement is optional. If both estimates differ by more than
-0.02 mm, the operator must confirm which estimate to use. Only the selected
-measurement is stored and used for the model. A strip result is not labeled
-as groove verification. Existing profiles made using both measurements
-retain their old readings and model.
+Calibration uses only a physical groove measurement at 0.01 mm resolution.
+Use the latest completed test for the exact profile revision or enter a manual
+measurement taken under the saved cutting conditions. One track gives the
+effective width directly. For two tracks, measure the full continuous groove
+and confirm continuity. The panel subtracts the planned track spacing.
+Confirm the physical measurement before saving. Changing the measurement
+or the track geometry clears confirmation. The mobile form scrolls vertically.
+The test pattern and previously saved calibration records are unchanged.
 
 The lane count and overlap selected in Test apply to the coupon.

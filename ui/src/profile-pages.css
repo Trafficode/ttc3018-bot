@@ -81,6 +81,12 @@
 .mobile-profile-frame[hidden],
 .mobile-profile-body[hidden] { display: none; }
 .mobile-profile-body .mobile-page-window { flex: 1 1 auto; }
+.mobile-profile-body .mobile-natural-scroll {
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y pinch-zoom;
+  scroll-padding-block: 16px;
+}
 .mobile-profile-body .mobile-page-nav { padding-inline: 2px; }
 .mobile-profile-content { padding: clamp(4px, 1.6dvh, 12px) 0 10px; }
 .mobile-profile-content .profile-screen-content,

@@ -1,0 +1,19 @@
+.pcb-project .project-stage-tabs{grid-template-columns:repeat(4,minmax(0,1fr))}
+.compact .pcb-project .project-stage-tabs{max-width:880px}
+.compact .pcb-project .project-stage-tabs button{grid-template-columns:18px auto;padding:6px;gap:4px 7px}
+.compact .pcb-project .project-stage-tabs small{grid-column:1/-1}
+.cleanup-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;margin:12px 0}
+.cleanup-fields .parameter-field{min-width:0;margin:0}
+.cleanup-fields .field-caption{font-size:13px}
+.cleanup-note{margin:8px 0;font-size:13px;line-height:1.45}
+.cleanup-note strong{color:#087565;display:block}
+.cleanup-note .text-button{min-height:44px;font-size:13px;padding:4px 8px}
+.cleanup-note .profile-confirm-measurement{display:flex;align-items:center;gap:10px;min-height:44px;margin:6px 0}
+.cleanup-note .profile-confirm-measurement input[type=checkbox]{width:21px;height:21px;min-height:21px;flex:0 0 21px;margin:0}
+@media(max-width:600px){
+  .mobile-panel .pcb-project .project-stage-tabs button,.pcb-project .project-stage-tabs button{display:flex;flex-direction:column;gap:3px;padding:5px 0;min-height:50px;font-size:clamp(10px,2.85vw,13px)}
+}
+@media(max-width:359px){
+  .pcb-project .project-stage-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cleanup-fields{grid-template-columns:1fr}
+}

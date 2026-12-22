@@ -3,7 +3,7 @@ import {IconAngle,IconChevronDown,IconDownload,IconFocus2,IconGauge,IconPlus,Ico
 import {ParameterField} from './ParameterField.jsx';
 import {AppSelect} from './AppSelect.jsx';
 import {estimateRightAngle} from './pass-motion.js';
-import {fineFeedPresets} from './pcb-fields.js';
+import {fineDepthPresets,fineFeedPresets} from './pcb-fields.js';
 import {ProfileNavigation,ProfilePageRow} from './ProfileNavigation.jsx';
 import './profiles.css';
 
@@ -27,7 +27,7 @@ function exportProfile(profile) {
 }
 
 const fields=[
-  ['depth','Głębokość końcowa · mm',[.01,.02,.03,.04,.05,.06,.07,.08,.09,.1,.12,.15,.2,.25,.3],.01,.3,.001,'Odległość od zmierzonej powierzchni PCB do dna gotowego rowka.'],
+  ['depth','Głębokość końcowa · mm',[...fineDepthPresets,.25,.3],.01,.3,.001,'Odległość od zmierzonej powierzchni PCB do dna gotowego rowka.'],
   ['tip','Końcówka frezu · mm',[.05,.1,.15,.2,.3,.4,.5],.01,.5,.01,'Szerokość czubka frezu V z oznaczenia narzędzia.'],
   ['angle','Kąt frezu · °',[10,15,20,30,45,60,90],10,90,1,'Pełny kąt ostrza.'],
   ['plunge','Wejście Z · mm/min',[1,5,...fineFeedPresets,30,40,50,75,100],1,100,1,'Prędkość opuszczania frezu. Sondowanie ma osobny posuw.'],
