@@ -2,7 +2,7 @@
 import unittest
 
 try:
-    from shapely import affinity, LineString, box, union_all
+    from shapely import affinity, LineString, Polygon, box, union_all
     from monitor import cam_geometry as cg
 except ImportError:
     cg = None
@@ -10,6 +10,17 @@ except ImportError:
 
 @unittest.skipIf(cg is None, "Install the CAM dependencies")
 class CommonLineTests(unittest.TestCase):
+    def test_rounded_long_wall_uses_only_the_actual_overlap(self):
+        for angle in (0, 45, 90, 225):
+            for drift, valid in ((0., True), (-.000003, False)):
+                long = Polygon([(-4, .239999 + drift), (8, .240004 + drift), (8, 1), (-4, 1)])
+                copper = affinity.rotate(union_all([long, box(1, -1, 3, 0)]), angle, origin=(0, 0))
+                paths = list(cg.common_separators(copper, .24))
+                self.assertEqual(len(paths), int(valid))
+                if valid:
+                    self.assertGreaterEqual(paths[0].distance(copper), .12 - 1e-8)
+                    self.assertGreater(paths[0].length, 2)
+
     def test_partial_and_reversed_segments_form_one_network(self):
         paths = [[(0, 0), (3, 0)], [(4, 0), (1, 0)], [(2, 0), (2, 2)]]
         paths = cg.unique_cut_paths(paths)

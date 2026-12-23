@@ -293,19 +293,27 @@ def common_separators(copper, diameter, *, stop_at_spokes=False):
             if j <= i:
                 continue
             (a, b), (c, d) = edges[j].coords
-            gap = (a - x) * dy - (b - y) * dx
-            if (abs(gap) < diameter - 1e-8 or abs(gap) >= maximum
-                    or abs((c - a) * dy - (d - b) * dx) > 2e-6):
-                continue
-            lo, hi = sorted(((a - x) * dx + (b - y) * dy,
-                             (c - x) * dx + (d - y) * dy))
+            start = (a - x) * dx + (b - y) * dy
+            end = (c - x) * dx + (d - y) * dy
+            lo, hi = sorted((start, end))
             lo, hi = max(lo, 0), min(hi, line.length)
             if hi - lo < .02:
                 continue
+            # Gerber rounding can tilt one run very slightly. Its distant
+            # endpoint may not face this edge at all. Measure both ends
+            # of the actual overlap and bisect the local gap at each end.
+            slope = ((c - a) * dy - (d - b) * dx) / (end - start)
+            gap = (a - x) * dy - (b - y) * dx
+            first = gap + slope * (lo - start)
+            last = gap + slope * (hi - start)
+            if (abs(last - first) > 2e-6 or min(abs(first), abs(last)) < diameter - 1e-8
+                    or max(abs(first), abs(last)) >= maximum):
+                continue
             # Continue to the rounded exit of the merged tool offsets.
-            reach = math.sqrt(maximum ** 2 - gap ** 2) / 2 + TOLERANCE
-            mid = LineString([(x + dx*t + dy*gap/2, y + dy*t - dx*gap/2)
-                              for t in (lo - reach, hi + reach)])
+            reach = math.sqrt(maximum ** 2 - min(first**2, last**2)) / 2 + TOLERANCE
+            mid = LineString([(x + dx*t + dy*w/2, y + dy*t - dx*w/2)
+                              for t, w in ((lo - reach, first - slope * reach),
+                                           (hi + reach, last + slope * reach))])
             if not protected.intersects(mid) and mid.distance(copper) >= diameter/2 - 1e-8:
                 yield mid
             elif stop_at_spokes:
@@ -329,7 +337,7 @@ def unique_cut_paths(paths):
     return continuous_trim_paths(parts)
 
 
-def common_isolation(paths, copper, diameter):
+def common_isolation(paths, copper, diameter, *, exact_rails=None):
     """Stop shared cuts at existing contours rather than leaving protruding tips."""
     base = [LineString(path) for path in paths]
     outline = union_all(base)
@@ -345,6 +353,9 @@ def common_isolation(paths, copper, diameter):
                     ends[i] = hit.coords[0]
         if math.dist(*ends) > NC_GRID:
             rails.append(LineString(ends))
+    if exact_rails is not None:
+        # Preserve the clipped, unsnapped centre lines for the NC proof.
+        exact_rails.extend(rails)
     repeated = sum(line.length for line in base) - outline.length
     if not rails and repeated < NC_GRID:
         return paths, 0
@@ -458,6 +469,19 @@ def outward_isolation_paths(copper, diameter, stepover):
     original lane or create an inward lane around a clipped medial line.
     """
     return contour_paths(copper, diameter + 2 * stepover)
+
+
+def _retired_loop(path, hooks, copper, diameter):
+    """Skip a local widening loop around empty stock at a retired thermal end."""
+    if not hooks or len(path) < 4 or path[0] != path[-1]:
+        return False
+    loop = Polygon(path)
+    if not loop.is_valid or not loop.disjoint(copper):
+        return False
+    # Clipping a small closed loop would leave two new blind ends. Skip
+    # only a loop whose tool hits the old return and stays local to it.
+    return any(loop.exterior.distance(hook) < diameter / 2
+               and hook.buffer(diameter).covers(loop) for hook in hooks)
 
 
 def _protect_bypasses(lanes, bypasses, diameter):
@@ -823,6 +847,8 @@ def _has_mounting(data):
 
 def _stock_owners(original, stock, swept, additions, cutouts, *, tangencies=None):
     """Recheck the rounded cutter sweep against the unmodified Gerber."""
+    if tangencies is not None and swept.intersection(original).area >= .0001:
+        return False
     remaining = polygons(stock.difference(swept))
     assigned = {}
     for conductor in polygons(original):
@@ -832,8 +858,8 @@ def _stock_owners(original, stock, swept, additions, cutouts, *, tangencies=None
         def covers(area):
             if area.covers(conductor) or area.buffer(1e-9).covers(conductor):
                 return True
-            # Only a prechecked tangent at a thermal corner can use a
-            # single NC grid unit. Recheck the actual rounded G-code.
+            # Only a verified thermal turn or exact-fit common line can
+            # spend one NC grid unit. Recheck the actual rounded G-code.
             return (tangencies is not None and area.buffer(NC_GRID).covers(conductor)
                     and tangencies.covers(conductor.difference(area.buffer(1e-9))))
 
@@ -862,7 +888,7 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
           allow_pad_trim, isolation_passes, isolation_overlap_percent, overcut_mm,
           grow=True, reuse=True):
     from monitor.stock_pours import grow_pours
-    from monitor.pour_channels import shared_pour
+    from monitor.pour_channels import fallback_reliefs, shared_pour
     depth, conditions = profile["depth"], profile["conditions"]
     schedule = cut_schedule(profile)
     levels = [row["depth"] for row in schedule]
@@ -876,6 +902,7 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
         copper, stock, project["side"])
     original = copper
     epsilon, ground = isolation_policy(data, directory, copper, transform)
+    original_ground = ground
     growth = None
     channel = None
     joined = 0
@@ -885,6 +912,7 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
                                   stock, diameter, ground, epsilon)
         except GEOSException:
             channel = None
+            reuse = False
     if profile.get("outline_feed") is not None:
         ground = None
     elif grow and channel is None:
@@ -925,7 +953,8 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
                                        allow_loss=trimmed)
     if growth and (not checks["passed"] or swept.intersection(copper).area > .0001):
         return _plan(data, project, profile, clearance, directory, diameter, emit,
-                     allow_pad_trim, isolation_passes, isolation_overlap_percent, overcut_mm, False)
+                     allow_pad_trim, isolation_passes, isolation_overlap_percent, overcut_mm,
+                     grow=False, reuse=reuse)
     if not channel and not checks["passed"] and allow_pad_trim:
         shared_mm = 0
         paths = order_isolation_paths(trimmed_contour_paths(copper, diameter))
@@ -933,12 +962,36 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
         checks, swept = _measure_sweep(copper, stock, program, diameter, allow_loss=True)
         trimmed = True
     before_paths, before_program, before_swept = paths, program, swept
+    recovery = None
     if channel:
         used = epsilon
     else:
         paths, content, program, checks, swept, edge_ground, used = optimize_isolation(
             paths, content, program, checks, swept, copper, stock, profile, diameter,
             clearance, trimmed, epsilon, ground, emit)
+        if checks["passed"]:
+            recovery = fallback_reliefs(data, project, directory, transform, original,
+                                        original_ground, diameter, swept, stock)
+        if recovery:
+            # A local trim elsewhere never authorizes shaving another land.
+            # Test the extra cuts after feed splitting and NC rounding.
+            extra, required, tangencies = recovery
+            previous = swept
+            paths = order_isolation_paths(paths + extra)
+            content, program = emit(paths, profile, clearance)
+            checks, swept = _measure_sweep(copper, stock, program, diameter,
+                                           allow_loss=trimmed, edge_ground=edge_ground)
+            added = swept.difference(previous.buffer(1e-9))
+            # Ignore exact boundary contact, just as in _stock_owners.
+            loss = added.intersection(copper.buffer(-1e-9))
+            outside = added.difference(stock)
+            if (not outside.is_empty or loss.area >= .0001 or
+                    (loss.area > 1e-12 and (tangencies is None or not tangencies.covers(loss)))):
+                point = (loss if outside.is_empty else outside).representative_point()
+                checks["passed"] = False
+                checks["findings"].append({"message": "Niebezpieczne cięcie przy padzie termicznym.",
+                                           "x": point.x, "y": point.y})
+            before_paths, before_program, before_swept = paths, program, swept
     additional = []
     if passes == 2 and checks["passed"]:
         first_swept = swept
@@ -946,7 +999,9 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
         skip = ground_loop(lanes, edge_ground, diameter/2 + stepover, widening=True)
         additional = [path for i, path in enumerate(lanes)
                       if i != skip and LineString(path).buffer(diameter/2, quad_segs=32)
-                      .difference(first_swept).area > .0001]
+                      .difference(first_swept).area > .0001
+                      and not (channel and _retired_loop(path, channel.retired_hooks,
+                                                        copper, diameter))]
         if channel and channel.bypasses:
             additional = _protect_bypasses(additional, channel.bypasses, diameter)
         additional = remaining_lanes(additional, first_swept, diameter)
@@ -975,6 +1030,11 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
             paths, content, program, extended = candidate, code, proposed, count
             checks.update(verified)
             swept = covered
+    if recovery and not swept.buffer(TOLERANCE).covers(required):
+        point = required.difference(swept.buffer(TOLERANCE)).representative_point()
+        checks["passed"] = False
+        checks["findings"].append({"message": "Niepełny rowek przy padzie termicznym.",
+                                   "x": point.x, "y": point.y})
     if channel:
         try:
             joined = (channel.verify(original, stock, swept)
@@ -992,7 +1052,8 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
                 or any(edge for _, _, edge, _ in additions) and edge_ground is None
                 or not _stock_owners(original, stock, swept, additions, cutouts)):
             return _plan(data, project, profile, clearance, directory, diameter, emit,
-                         allow_pad_trim, isolation_passes, isolation_overlap_percent, overcut_mm, False)
+                         allow_pad_trim, isolation_passes, isolation_overlap_percent, overcut_mm,
+                         grow=False, reuse=reuse)
     outline = None
     if checks["passed"] and profile.get("outline_feed") is not None:
         final_edge = v_outline_schedule(profile)[-1]
@@ -1068,6 +1129,8 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
                                "simplifyMm": used,
                                "groundToEdge": edge_ground is not None,
                                "sharedPour": channel is not None,
+                               "sharedPourFallback": not reuse,
+                               "recoveredThermalPaths": len(recovery[0]) if recovery else 0,
                                "mergedIslands": sum(not edge for _, _, edge, _ in additions) if growth else joined,
                                "mergedOtherPours": sum(not g for _, g, _, _ in additions) if growth else (
                                    joined if channel and not channel.ground else 0)},

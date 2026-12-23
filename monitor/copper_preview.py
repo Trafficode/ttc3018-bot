@@ -130,6 +130,7 @@ def render(data, width, lanes, overlap, overcut, *, details=False):
     return svg, {"engine": report["engine"], **report["isolation"], **extra,
                  "commonLineMm": report["optimization"]["commonLineMm"],
                  "sharedPour": report["optimization"]["sharedPour"],
+                 "sharedPourFallback": report["optimization"]["sharedPourFallback"],
                  "cuttingMm": report["millingMotion"]["cuttingMm"],
                  "entries": report["millingMotion"]["entries"],
                  "mergedIslands": report["optimization"]["mergedIslands"],

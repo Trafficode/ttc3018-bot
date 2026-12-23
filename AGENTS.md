@@ -45,6 +45,9 @@ copper edges. Deduplicate partial and reversed cuts at one depth before
 intentional joins. Preserve protected copper, distinct depths and overcuts.
 Validate the rounded sweep with tests/test_common_lines.py and the Tractor
 preview. See docs/development/cam-preparation.md.
+Measure nearly parallel gaps over the actual overlap. Require matching
+Gerber flash and net evidence for obround turns and a verified track
+endpoint for shared routed lands. Check the spoke ends and the rounded NC.
 
 Reuse a signal groove as an interior pour edge only with matching native
 and measured clearances, verified Gerber ownership and mechanical inventory.
@@ -57,6 +60,20 @@ pads using tangent moves. Replace the hooked ends of a clipped open side
 only when the full radial gap remains covered. Protect the spokes, other
 conductors and mechanical cuts. Do not cut floating stock just for being
 narrow. Keep optional cleanup separate.
+For a single clipped thermal end, use the actual clipping record and a
+verified tangent turn. Preserve the opposite junction and spoke. Never
+remove short cuts globally or hide protrusions in the preview.
+Replace a local return onto a signal separator only after proving rail
+coverage, both endpoints and the rounded sweep within the thermal gap.
+For a return between two blind slots require both clipping records,
+unique arms and full radial coverage. Check that widening does not
+reintroduce local empty loops. A rounded pour tip on a blind stock
+branch needs proof of a bare bank, clear of pads and strokes. Check
+both cases against the final NC, cleanup and preview.
+Allow NC rounding on a common line only where the unsnapped cutter fits
+the original Gerber. Keep the local one-grid depth limit and combined
+area budget. Recover verified thermal slots on fallback paths, including
+trim-review candidates. Check the final rounded sweep before releasing NC.
 Validate rounded paths, including both lane counts, using
 `tests/test_pour_channels.py`. Never treat a floating remnant as a signal.
 

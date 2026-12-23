@@ -10,8 +10,9 @@ import zipfile
 import hashlib
 
 from gerbonara import GerberFile
+from gerbonara.apertures import ObroundAperture, RectangleAperture
 from gerbonara.utils import MM
-from shapely import affinity, get_parts, set_precision, union_all
+from shapely import STRtree, affinity, get_parts, set_precision, union_all
 from shapely.geometry import Point, Polygon, box
 
 
@@ -27,12 +28,70 @@ def verified_region(proof, regions, matrix, digest):
     return next((r for r in regions if r.contains(p) and abs(r.area-area) < .0001), None)
 
 
-def _pads(filename, matrix):
+def _pads(filename, matrix, *, obrounds=None, net=None):
     # Preserve the entire flash envelope, including round/oblong pad corners.
     for obj in GerberFile.open(filename).objects:
         if type(obj).__name__ == "Flash":
             a, b = obj.bounding_box(unit=MM)
-            yield affinity.affine_transform(box(*a, *b), matrix)
+            land = affinity.affine_transform(box(*a, *b), matrix)
+            if (obrounds is not None and obj.polarity_dark
+                    and isinstance(obj.attrs, dict) and obj.attrs.get(".N") == (net,)
+                    and obj.attrs.get(".P")
+                    and isinstance(obj.aperture, ObroundAperture)
+                    and not obj.aperture.hole_dia):
+                obrounds.append(land)
+            yield land
+
+
+def pour_obstacles(filename, matrix):
+    """Conservative feature bounds for proving a bare edge of a single pour."""
+    features = []
+    regions = 0
+    for obj in GerberFile.open(filename).objects:
+        if type(obj).__name__ == "Region":
+            # A second region could be a custom pad or a separate land.
+            regions += 1
+            if regions > 1 or not obj.polarity_dark:
+                return None
+        else:
+            a, b = obj.bounding_box(unit=MM)
+            features.append(affinity.affine_transform(box(*a, *b), matrix))
+    return STRtree(features) if regions == 1 else None
+
+
+def routed_centers(zone, filename, matrix, owner):
+    """Confirm explicit non-thermal lands against Gerber flashes and traces."""
+    from shapely.geometry import LineString
+
+    marks = zone.get("routedLandCentersMm")
+    if not isinstance(marks, list) or not 0 < len(marks) <= 512:
+        return set()
+
+    def key(x, y):
+        return round(x, 6), round(y, 6)
+
+    marked = set()
+    for pair in marks:
+        if not isinstance(pair, list) or len(pair) != 2 or not all(
+                type(v) in (float, int) and math.isfinite(v) and abs(v) < 1e5 for v in pair):
+            return set()
+        marked.add(key(*pair))
+    flashes, strokes = set(), set()
+    for obj in GerberFile.open(filename).objects:
+        if (not obj.polarity_dark or not isinstance(obj.attrs, dict)
+                or obj.attrs.get(".N") != (zone["net"],)):
+            continue
+        if (type(obj).__name__ == "Flash" and obj.attrs.get(".P")
+                and isinstance(obj.aperture, RectangleAperture) and not obj.aperture.hole_dia):
+            flash = obj.converted(MM)
+            flashes.add(key(flash.x, flash.y))
+        if type(obj).__name__ == "Line":
+            trace = obj.converted(MM)
+            line = LineString([(trace.x1, trace.y1), (trace.x2, trace.y2)])
+            if line.length > 0 and owner.covers(affinity.affine_transform(line, matrix)):
+                strokes.update(key(*p) for p in line.coords)
+    return {key(*affinity.affine_transform(Point(p), matrix).coords[0])
+            for p in marked & flashes & strokes}
 
 
 def _cutouts(data, project, matrix, gap, copper):

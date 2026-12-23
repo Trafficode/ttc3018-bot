@@ -110,11 +110,30 @@ uncut zone. The worker checks its net against the Gerber witness. When
 the cutter width matches both native gaps, one contour around a conductor
 can also serve as the inside edge of the pour. Cutter centres follow the
 available clearance and straight common lines stay tangent to the lands.
+Check every candidate shortcut on the NC grid against the actual distance
+to the Gerber. A faceted offset alone misses contacts near convex corners.
+Retain local waypoints on a conflict. The final rounded sweep still has
+to pass ownership and coverage checks. If the shared plan is rejected,
+`sharedPourFallback` follows the replacement plan into the Tractor preview.
+Disabling shared contours by policy does not raise this diagnostic.
 Standalone openings and mounting guards retain their cuts. When only part
 of an open contour serves a thermal relief, CAM keeps the local part if
 the cutter still sweeps the entire original cut inside the thermal gap.
 This includes the ends and turns. Otherwise it keeps the whole contour.
 A blind slot ends before its spoke. Non-ground pours retain the outer loop.
+
+For a directly routed SMD pad, Tractor can provide Gerber coordinates in
+`statistics.sharedPour.routedLandCentersMm`. Check the X2 rectangular
+flash, net and track endpoint against the verified owner. A local return
+can share an adjacent signal cut only when both ends meet the same path,
+the tool disks overlap throughout and no other relief or mechanical
+opening is involved. Keep the return when any evidence is missing.
+
+For a solid obround X2 flash, reconstruct the straight tangents and round
+ends from the actual land dimensions. Stop at the existing spokes. Require
+coverage of the local cuts within the intended relief and check the final
+sweep against the land, other nets, stock, slots and mounting clearance.
+The same recovery can supply missing reliefs on the conservative path.
 
 When the thermal gap equals the calibrated groove, CAM can join pairs of
 perpendicular slots at a rectangular pad. Four tangent segments turn the
@@ -125,12 +144,62 @@ must come from the pad clipping boundary. The cutter must cover the old
 cut inside the radial gap. Ambiguous or obstructed turns keep their
 original cuts.
 
+When only one end was clipped by a thermal guard, record its origin at
+clipping time. A single blind slot can meet that end with a tangent turn.
+Split the adjoining contour one cutter diameter back from the corner.
+Keep its far junction and the original end at the spoke. Never infer a
+clipped endpoint from position alone. Require a unique local match and
+verify the full radial relief again after NC rounding. Test both axes
+and mirrored corners in `tests/test_pour_channels.py`.
+
+A clipped contour can also turn back to the same guard beside a short
+blind slot. Both ends must have clipping records. Match a single return
+and a single collinear slot on the same half of the pad. Both cutter
+disks must reach the return. Replace the three cuts with one tangent
+turn only after checking the original radial gap and both spoke ends.
+Keep the original cuts if a second match, obstacle or lost coverage
+makes the turn unsafe. On the optional second pass, omit an empty closed
+loop only when its cutter would revisit the retired end and the entire
+loop lies within one tool diameter of that end.
+
+If only the return and one arm exist, require a flat spoke across the
+entire gap before reconstructing a blind slot. The round cutter cap
+can retain extra fill on the outer side of that spoke. A tiny closed
+corner loop can disappear only in the same thermal opening when the
+new turn covers its centreline and its sweep within the radial gap.
+
+When a signal already defines one edge of a relief, a perpendicular
+blind arm can finish on the shared straight. Require the rail to cover
+the last tangent and at least one radius along the pad. Both return
+ends must be on the rail network or have a clipping record, with one
+confirmed rail contact. Keep ambiguous or protected cuts intact. Check
+both orientations and their mirrors after rounding to the NC grid.
+
 CAM rounds tangent vertices away from the pad before testing clearance.
 Only the verified outer pour in the corner quadrants can use up to one NC
-coordinate unit (0.00001 mm) for rounding against faceted Gerber edges.
-The total rounding area must stay below 0.0001 mm². The final sweep must
-match those locations and preserve the original connected regions. This
-allowance does not apply to pads, spokes, other nets or mounting guards.
+coordinate unit (0.00001 mm) against faceted Gerber edges. This corner
+allowance excludes pad lands, spokes, other nets and mounting guards.
+
+An exact-fit common line between signal edges has its own rounding check.
+Measure drift and minimum clearance at both ends of the common interval.
+A distant endpoint outside the overlap must not invalidate a usable run.
+Before snapping the endpoints, CAM checks the clipped centreline against
+all original copper with the full cutter radius. Only the signal edges
+inside that proven tool footprint plus one NC unit may use this allowance.
+This handles diagonal cuts whose rounded coordinates put the tool on one
+side of the ideal centreline. A narrower physical gap cannot qualify.
+The rounded sweep must preserve one-to-one conductor ownership. The
+combined rounding area for turns and common lines must stay below
+0.0001 mm². Neither check changes the groove or the PCB.
+
+If a different gap forces ordinary contours or a trim review, CAM checks
+the thermal slots of the verified zone independently. When the groove
+matches the native gap, it restores missing cuts around flashed pads,
+including blind ends and corner turns. It checks the extra sweep against
+the stock and copper, then checks final coverage after both lanes and
+any extensions. A missing or unsafe relief blocks NC output. A real
+undercut elsewhere still requires its own review. The report records
+the number of restored paths under `optimization.recoveredThermalPaths`.
 Compare the plunge count and travel time when checking the result.
 
 The planner checks stock pockets from 0.04 mm² against the minimum fill
@@ -142,6 +211,14 @@ width. The same two exceptions apply to ground and other verified pours.
   The pocket must be clear of the original Gerber. Only the original pour
   may touch the strip at its base. The rest must contain no designed
   copper. A strip cannot feed a pad or bridge separate bodies.
+
+The full-width test can round a faceted bank inward, leaving a small
+part of the original pour at the mouth. Beyond the numerical margin,
+allow only one connected cap without holes, attached along the bank
+and fitting in one minimum-fill-width disk. This proof requires one
+dark Gerber region and excludes bounds of flashes and strokes, including
+features on the same net. Repeat it against the emitted sweep. Never
+reduce the minimum width of a required connection to reclaim stock.
 
 The test ignores point contacts and uses a 0.005 mm inset for numerical
 stability. Required connections still use the authored minimum width.
