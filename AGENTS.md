@@ -1,5 +1,20 @@
 # Raspberry Pi CNC host
 
+## Product integration
+
+For products using Tractor and this mill, work in the parent repository's
+`tools/ttc3018-bot` Git submodule alongside `tools/pilo-tractor`. Use one pair
+per product repository for all boards. Reuse these checkouts for CAM, tests
+and fixes. Never create or maintain extra working copies for a product task.
+The deployed controller has its own runtime installation.
+
+Commit only on request and push only on request. For a requested full
+publication, verify each changed tool on its own `origin/main` before
+committing and pushing the parent submodule revisions. Git publication
+does not authorize a machine restart or physical work.
+
+## Host and machine
+
 Keep deployable code, dependency versions and operator instructions in this repo.
 Update the setup guide whenever host configuration changes. Distinguish tested
 features from planned features. Never store credentials, private keys, Tailscale
