@@ -86,7 +86,6 @@ export function ProfilePanel({controller,cnc,ask}) {
     if(item&&item.id!==selected.id&&!await controller.send({action:'profile_select',profile_id:item.id}))return;
     setEditor({id:item?.id??null});
     nav?.open('vbit-edit',item?.name||'Nowy profil');
-    if(!item)nav?.open('geometry','Geometria');
   }
   function close(){
     setEditor(null);
@@ -101,12 +100,13 @@ export function ProfilePanel({controller,cnc,ask}) {
 
   const summary=profile=>[
     `${size(profile.conditions.angle)}° · końcówka ${grooveMm(profile.conditions.tip)} mm`,
+    (profile.cut_passes?.length??profile.depth_passes??1)===1?'1 przejazd':(profile.cut_passes?.length??profile.depth_passes)+' przejazdy',
     profile.draft?'Szkic':null,
     profile.id===selected.id?'Wybrany':null,
   ].filter(Boolean).join(' · ');
   const error=store?.error||controller.profileError.value;
   return <section class="process-profiles">
-    <div class="process-heading">{!nav&&<h2>Profile · Frez V</h2>}
+    <div class="process-heading"><h2>Profile</h2>
       <button id="profile-new" type="button" disabled={locked} onClick={()=>edit(null)}>
         <IconPlus size={17} aria-hidden="true"/>Nowy profil
       </button>
@@ -165,7 +165,7 @@ function ProfileEditor({controller,cnc,ask,profile:selected,creating,onClose}) {
     setDirty(false);setReset(value=>value+1);setStep(1);nav?.home(2);
   }
   function choose(next){setStep(step===next?0:next);}
-  const waitReason=!isSelected?'Otwórz ponownie ten profil z listy przed testem.':cnc.probe_settings?.error?'Zapisz poprawne ustawienia sondowania przed testem.':!cnc.connected?'Połącz CNC przy stanowisku.':cnc.probe_triggered!==false?'Przed testem sonda musi być rozwarta.':!controller.manualReady.value?'Test wymaga aktualnej pozycji i bezczynnej frezarki.':'';
+  const waitReason=cnc.preview?'Test frezu i kalibracja wymagają stanowiska CNC.':!isSelected?'Otwórz ponownie ten profil z listy przed testem.':cnc.probe_settings?.error?'Zapisz poprawne ustawienia sondowania przed testem.':!cnc.connected?'Połącz CNC przy stanowisku.':cnc.probe_triggered!==false?'Przed testem sonda musi być rozwarta.':!controller.manualReady.value?'Test wymaga aktualnej pozycji i bezczynnej frezarki.':'';
   const activePlan=cycleActive&&service.settings?.passes===2?base?.variants?.[String(service.settings.overlap_percent)]:cycleActive?base:plan;
   const showOutline=cycleActive?service.settings?.outline_enabled!==false:outlineEnabled;
   const probePlan=activePlan&&!showOutline?{...activePlan,outline:null}:activePlan;
@@ -185,7 +185,7 @@ function ProfileEditor({controller,cnc,ask,profile:selected,creating,onClose}) {
   const deleteButton=!creating&&selected.id!=='default'&&<ProfileDeleteButton disabled={locked||dirty}
     onClick={()=>ask('profile_delete',{profile_id:selected.id,profile_fingerprint:selected.fingerprint,name:selected.name})}/>;
   const settings=<ProfileSettings key={`${selected.fingerprint}-${creating}-${reset}`} controller={controller} profile={selected} creating={creating}
-    locked={locked} deleteButton={deleteButton} onDirty={setDirty} onCancel={cancel} onSaved={()=>{cancel();setStep(2);}}
+    locked={locked} deleteButton={deleteButton} onDirty={setDirty} onCancel={cancel} onSaved={()=>{if(selected.id==='default'&&!creating)setStep(2);else onClose();}}
     testSummary={(!completed&&!cycleActive&&!interrupted)?'Nie wykonano':testSummary}
     calibrationSummary={calibrationStatus} cycleActive={cycleActive}/>;
   const testEstimate=probePlan&&!probePlan.error&&<div class="profile-test-estimate">
@@ -261,7 +261,6 @@ function ProfileEditor({controller,cnc,ask,profile:selected,creating,onClose}) {
     <header class="profile-workflow-heading">
       <h2>{creating?'Nowy profil':selected.name}</h2>
       <div class="profile-editor-actions">
-        {deleteButton}
         <button type="button" disabled={dirty} onClick={onClose}><IconArrowLeft size={17} aria-hidden="true"/>Lista profili</button>
       </div>
     </header>

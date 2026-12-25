@@ -1,6 +1,13 @@
 const assert = require('node:assert/strict');
 (async () => {
-  const {canEditStock,projectCapabilities,cleanupMapId,projectActionLabel} = await import('../ui/src/project-setup.js');
+  const {canEditStock,projectCapabilities,gridOptions,cleanupMapId,projectProbeOptions} = await import('../ui/src/project-setup.js');
+  const choices=gridOptions({columns:5,rows:5});
+  assert.equal(choices.length,9);
+  assert.equal(choices[0].label,'3 × 3 · 9 punktów');
+  assert.equal(choices[2].label,'5 × 5 · 25 punktów');
+  assert.equal(choices[5].label,'8 × 8 · 64 punkty');
+  assert.equal(choices.at(-1).label,'11 × 11 · 121 punktów');
+  assert.equal(gridOptions({columns:4,rows:7}).at(-1).value,'4x7');
   const ready = {known:true, active:false, busy:false, pending:null,
     cnc:{connected:true, fresh:true, state:'Idle'}};
   assert.equal(canEditStock(ready), true, 'connected idle CNC allows measured thickness');
@@ -27,9 +34,14 @@ const assert = require('node:assert/strict');
   const cleanup={state:'ready',baseCamId:'tracks',report:{boundsMm:{X:[17,48],Y:[5,33]}}};
   const reuse=cleanupMapId(cnc,'p',cleanup);
   assert.equal(reuse,'map');
-  assert.equal(projectActionLabel('sd',reuse),'Przygotuj SD');
-  assert.equal(projectActionLabel('sd',undefined),'Zmierz Z dla SD');
-  assert.equal(projectActionLabel('stream',reuse),'Wykonaj etap');
+  const density={columns:5,rows:7};
+  assert.deepEqual(projectProbeOptions('isolation',true,density),{...density,forProject:true});
+  assert.deepEqual(projectProbeOptions('isolation',false,density),{...density,delivery:'sd'});
+  for(const kind of ['drilling','outline']){
+    assert.deepEqual(projectProbeOptions(kind,false,density,{id:'verified'}),{delivery:'sd',baseMapId:'verified'});
+    assert.throws(()=>projectProbeOptions(kind,false,density,null));
+    assert.throws(()=>projectProbeOptions(kind,true,density,{id:'verified'}));
+  }
   for(const patch of [{valid:false},{completed:24},{job_id:'other'},{mechanical:true},{perimeterOnly:true},
     {state:'stopped'},{area:{X:[0,45],Y:[0,38]}}])
     assert.equal(cleanupMapId({...cnc,surface_map:{...cnc.surface_map,...patch}},'p',cleanup),null);

@@ -123,6 +123,7 @@ export function createController(fetcher = fetch, clock = globalThis) {
     if (latest.value) return {tone: 'success', text: latest.value};
     if (failure?.phase === 'completed') return {tone:'success',text:'Etap PCB zakończony. Możesz przygotować kolejny etap.'};
     if (job.value.state === 'completed') return {tone:'success',text:'Program zakończony.'};
+    if(cnc.value.preview)return {tone:'info',text:'Sterowanie CNC jest wyłączone. Zmiany zapisują się tylko w tym podglądzie.'};
     return {tone: cnc.value.connected ? 'success' : 'info', text: cnc.value.connected ? 'CNC połączone. Ruch wymaga Twojego polecenia.' : 'CNC rozłączone. Połącz sterownik przy stanowisku.'};
   });
 
@@ -209,7 +210,7 @@ export function createController(fetcher = fetch, clock = globalThis) {
           payload.source==='settings'?`Zapisano ustawienia „${result.name || payload.name}”.`:
           `Zapisano profil „${result.name || payload.name}”.${action==='profile_update' ? ' Pliki CAM wymagają ponownego przygotowania.' : ' Wybierz go z listy, aby go użyć.'}`);
       }
-      if (action === 'profile_select') info('Zmieniono wybrany profil. Poprzednia mapa Z straciła ważność.');
+      if (action === 'profile_select') info(cnc.value.preview?'Wybrano profil w lokalnym podglądzie.':'Zmieniono wybrany profil. Poprzednia mapa Z straciła ważność.');
       if (action === 'profile_delete') info('Profil usunięty.');
       return true;
     } catch (cause) {
@@ -235,10 +236,17 @@ export function createController(fetcher = fetch, clock = globalThis) {
   }
 
   // Only explicit UI confirmation calls this. Polling and mounting never execute actions.
-  function snapshot() { return JSON.stringify([cnc.value.command_revision,data.value?.panel_workspace?.revision,cnc.value.project_cycle?.id,cnc.value.project_cycle?.phase,job.value.state,cnc.value.z_probe?.state,cnc.value.connected, cnc.value.position, job.value.id, cnc.value.surface_map?.id, cnc.value.surface_map?.valid, cnc.value.calibration?.session, cnc.value.calibration?.map?.id, cnc.value.calibration?.map?.valid, cnc.value.calibration?.repeat?.id, cnc.value.calibration?.repeat?.valid, cnc.value.calibration_profiles?.selected?.fingerprint, cnc.value.probe_settings?.revision]); }
+  function snapshot(action) {
+    // Movement changes position while the operator is reading the dialog.
+    // Only the confirmed interrupt is scoped to the cycle instead of XYZ.
+    if(action==='project_interrupt'){
+      const cycle=cnc.value.project_cycle;
+      return JSON.stringify([data.value?.panel_workspace?.setupId,cycle?.id,cycle?.active]);
+    }
+    return JSON.stringify([cnc.value.command_revision,data.value?.panel_workspace?.revision,cnc.value.project_cycle?.id,cnc.value.project_cycle?.phase,job.value.state,cnc.value.z_probe?.state,cnc.value.connected, cnc.value.position, job.value.id, cnc.value.surface_map?.id, cnc.value.surface_map?.valid, cnc.value.calibration?.session, cnc.value.calibration?.map?.id, cnc.value.calibration?.map?.valid, cnc.value.calibration?.repeat?.id, cnc.value.calibration?.repeat?.valid, cnc.value.calibration_profiles?.selected?.fingerprint, cnc.value.probe_settings?.revision]); }
   async function confirmedSend(payload, before, valid, execute) {
     await refresh(true);
-    if (!known.value || pending.value || snapshot() !== before || !valid()) {
+    if (!known.value || pending.value || snapshot(payload.action) !== before || !valid()) {
       error('Stan CNC, pozycja lub plik zmieniły się. Polecenie nie zostało wysłane.'); return false;
     }
     if (execute) {

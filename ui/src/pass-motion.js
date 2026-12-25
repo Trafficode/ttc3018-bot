@@ -2,6 +2,16 @@ const referenceAcceleration = 10;
 const referenceJunction = .010;
 const halfAngleCosine = Math.SQRT1_2;
 
+// Each pass supplies only its straight feed. An empty profile setting
+// inherits the controller value, while null means conflicting legacy values.
+export function profileBraking(passes, motion, info) {
+  const {acceleration,junction_deviation}=motion;
+  if(acceleration===null||junction_deviation===null)return [];
+  return passes.map(({feed})=>estimateRightAngle({
+    feed, acceleration:acceleration||undefined, junction_deviation:junction_deviation||undefined,
+  },info));
+}
+
 export function estimateRightAngle({feed, acceleration, junction_deviation}, info = []) {
   const approach = Number(feed) / 60;
   if (!Number.isFinite(approach) || approach <= 0) return null;

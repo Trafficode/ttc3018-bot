@@ -1,10 +1,14 @@
 import {useContext,useRef,useState} from 'preact/hooks';
-import {IconAngle,IconChevronDown,IconDownload,IconFocus2,IconGauge,IconPlus,IconScanPosition,IconStack2,IconTrash} from '@tabler/icons-preact';
+import {IconAngle,IconChevronDown,IconDownload,IconFocus2,IconGauge,IconPlus,IconScanPosition,IconTrash} from '@tabler/icons-preact';
 import {ParameterField} from './ParameterField.jsx';
 import {AppSelect} from './AppSelect.jsx';
-import {estimateRightAngle} from './pass-motion.js';
-import {fineDepthPresets,fineFeedPresets} from './pcb-fields.js';
-import {ProfileNavigation,ProfilePageRow} from './ProfileNavigation.jsx';
+import {Disclosure} from './FieldHelp.jsx';
+import {profileBraking} from './pass-motion.js';
+import {grooveDepth,nominalGrooveWidth} from './service-geometry.js';
+import {PassFields} from './PassFields.jsx';
+import {angles,changeSpinUp,delays,firstPass,plunges,tips} from './profile-motion.js';
+import {probeNumber,probeSettings} from './probe-settings.js';
+import {ProfileFormActions,ProfileNameField,ProfileNavigation,ProfilePageRow} from './ProfileNavigation.jsx';
 import './profiles.css';
 
 export const defaultProfile={id:'default',name:'Domyślny',model:null,fingerprint:'default',depth:.05,conditions:{tip:.1,angle:30,feed:100,plunge:20,power:300}};
@@ -27,17 +31,11 @@ function exportProfile(profile) {
 }
 
 const fields=[
-  ['depth','Głębokość końcowa · mm',[...fineDepthPresets,.25,.3],.01,.3,.001,'Odległość od zmierzonej powierzchni PCB do dna gotowego rowka.'],
-  ['tip','Końcówka frezu · mm',[.05,.1,.15,.2,.3,.4,.5],.01,.5,.01,'Szerokość czubka frezu V z oznaczenia narzędzia.'],
-  ['angle','Kąt frezu · °',[10,15,20,30,45,60,90],10,90,1,'Pełny kąt ostrza.'],
-  ['plunge','Wejście Z · mm/min',[1,5,...fineFeedPresets,30,40,50,75,100],1,100,1,'Prędkość opuszczania frezu. Sondowanie ma osobny posuw.'],
-  ['power','Prędkość obrotowa wrzeciona · %',[100,200,300,400,500,600,700,800,900,1000],1,1000,1,'Prędkość zadana na skali panelu: 100% odpowiada S1000. Panel nie mierzy rzeczywistych obrotów.'],
+  ['tip','Końcówka frezu · mm',tips,.01,.5,.01,'Szerokość czubka frezu V z oznaczenia narzędzia.'],
+  ['angle','Kąt frezu · °',angles,10,90,1,'Pełny kąt ostrza.'],
+  ['plunge','Posuw zagłębiania · mm/min',plunges,1,100,1,'Dotyczy wyłącznie przejazdów z ustawieniami stanowiska.'],
 ];
-const feedChoices=[5,...fineFeedPresets,...Array.from({length:56},(_,i)=>25+i*5)];
-const optionalFeedChoices=[1,...feedChoices];
-const cornerDistances=[.1,.2,.3,.5,.75,1,1.5,2,3,5];
 const defaultCornerDistance=.5;
-const commonFields=['tip','angle','plunge'];
 const inheritedMotion={value:'',label:'Z ustawień sterownika'};
 const accelerationChoices=[inheritedMotion,...Array.from({length:10},(_,i)=>({value:i+1,label:String(i+1)}))];
 const millimetresToThousandths=value=>Number(value).toFixed(3).replace('.',',');
@@ -50,9 +48,17 @@ export const formatPassCorners=({feed,corner_feed,corner_distance_mm})=>
   corner_feed!==''&&corner_feed!=null&&Number(corner_feed)<Number(feed)
     ?`Zakręty i łuki ${passNumber(corner_feed)} mm/min · dojazd ${passNumber(corner_distance_mm??defaultCornerDistance)} mm`
     :'';
-export const formatPassSettings=({depth,feed,power,stop_before,...corners})=>[
+export const formatPassTravel=t=>t&&[
+  'Wysokość '+passNumber(t.travel_clearance_mm)+' mm',
+  'XY '+t.xy_feed_mm_min+' mm/min',
+  'szybki Z '+t.isolation_rapid_z+' mm/min',
+  'zjazd '+passNumber(t.plunge)+' mm/min '+(t.isolation_approach_mm
+    ? 'od '+passNumber(t.isolation_approach_mm)+' mm nad mapą Z' : 'od góry'),
+].join(' · ');
+export const formatPassSettings=({depth,feed,power,stop_before,travel,...corners})=>[
   `${formatDepthLevels([depth])} mm`,`${feed} mm/min`,`${power/10}%`,
   formatPassCorners({feed,...corners}),
+  formatPassTravel(travel),
   stop_before&&'zatrzymanie przed startem',
 ].filter(Boolean).join(' · ');
 
@@ -83,13 +89,8 @@ function initialMotion(profile) {
   }));
 }
 
-function feedOptions(value) {
-  const values=[...feedChoices];
-  if(value!==''&&!values.includes(Number(value)))values.push(Number(value));
-  return values.sort((a,b)=>a-b).map(feed=>({value:String(feed),label:String(feed)}));
-}
-
-const numericPasses=rows=>rows.map(({depth,feed,power,stop_before,corner_feed,corner_distance_mm})=>({
+const numericPasses=rows=>rows.map(({depth,feed,power,stop_before,corner_feed,corner_distance_mm,travel})=>({
+  ...(travel ? {travel} : {}),
   depth:Number(depth),feed:Number(feed),power:Number(power),...(stop_before?{stop_before:true}:{}),
   ...(corner_feed!==undefined?{corner_feed:corner_feed===''?null:Number(corner_feed),
     corner_distance_mm:Number(corner_distance_mm)}:{})}));
@@ -101,26 +102,32 @@ const validPasses=rows=>rows.every((row,index)=>row.depth>=.001&&row.depth<=.3&&
 
 const cornerSpeedFormat=new Intl.NumberFormat('pl-PL',{maximumFractionDigits:1});
 
-function PassMotionEstimate({row,info}) {
-  const estimate=estimateRightAngle(row,info);
-  if(!estimate)return null;
-  const {speed,brakingDistance,referenceAxes,referenceAcceleration,referenceJunction}=estimate;
+function ProfileMotionEstimate({passes,motion,info}) {
+  const estimates=profileBraking(passes,motion,info);
+  const first=estimates.find(Boolean);
+  if(!first)return null;
+  const {referenceAxes,referenceAcceleration,referenceJunction}=first;
   const reference=[
     referenceAcceleration&&`${referenceAxes.join('/')} ${referenceAcceleration} mm/s²`,
     referenceJunction!=null&&`narożniki ${millimetresToThousandths(referenceJunction)} mm`,
   ].filter(Boolean);
-  return <output class="profile-motion-estimate">
-    <small>Szacunek dla zakrętu 90° X → Y przy pełnym posuwie na prostej.</small>
-    <span class="profile-motion-results">
-      <span>Prędkość w rogu <strong>{cornerSpeedFormat.format(speed)} mm/min</strong></span>
-      <span>Początek hamowania <strong>{brakingDistance>0?
-        `${brakingDistance<.001?'< 0,001':millimetresToThousandths(brakingDistance)} mm przed rogiem`:'Pełny posuw przez róg'}</strong></span>
-    </span>
-    {reference.length>0&&<small>Do obliczeń bez odczytu sterownika: {reference.join(' · ')}.</small>}
-  </output>;
+  return <Disclosure className="profile-pass-motion" title="Szacunek hamowania">
+    <p class="service-hint">Zakręt 90° z osi X na Y przy pełnym posuwie na prostej.</p>
+    {estimates.map((estimate,index)=>{
+      if(!estimate)return <p key={index} class="field-error">Uzupełnij posuw w przejeździe {index+1}.</p>;
+      const {speed,brakingDistance}=estimate;
+      return <output key={index} class="profile-motion-estimate">
+        <span>Przejazd {index+1}<strong>{passNumber(passes[index].feed)} mm/min</strong></span>
+        <span>Prędkość w rogu<strong>{cornerSpeedFormat.format(speed)} mm/min</strong></span>
+        <span>Początek hamowania<strong>{brakingDistance>0?
+          `${brakingDistance<.001?'< 0,001':millimetresToThousandths(brakingDistance)} mm przed rogiem`:'Bez zwalniania'}</strong></span>
+      </output>;
+    })}
+    {reference.length>0&&<p class="service-hint">Wartości przyjęte bez odczytu sterownika · {reference.join(' · ')}</p>}
+  </Disclosure>;
 }
 
-function PassList({id, rows, disabled, onChange, info, motion}) {
+function PassList({id, rows, disabled, onChange, plunge, spinUp, station}) {
   const nav=useContext(ProfileNavigation);
   const depth=rows.at(-1).depth;
   const nextKey=useRef(rows.length);
@@ -146,51 +153,26 @@ function PassList({id, rows, disabled, onChange, info, motion}) {
     nav?.back();
   }
   return <div class="profile-pass-list">
-    {(!nav||nav.screen.id==='passes')&&<div class="profile-pass-overview">
-      <small>Głębokość od powierzchni PCB · do <strong>{Number(depth)>0?formatDepthLevels([depth]):'—'} mm</strong></small>
+    {(!nav||nav.screen.id==='vbit-edit')&&<div class="profile-pass-overview">
+      {nav?<h3>Przejazdy ścieżek</h3>:<small>Głębokość od powierzchni PCB · do <strong>{Number(depth)>0?formatDepthLevels([depth]):'—'} mm</strong></small>}
       <button type="button" class="profile-pass-add text-button" disabled={disabled||rows.length===4} onClick={add}>
         <IconPlus size={16} aria-hidden="true"/> Dodaj przejazd
       </button>
     </div>}
-    {nav&&nav.screen.id==='passes'&&<div class="profile-row-group">
+    {nav&&nav.screen.id==='vbit-edit'&&<div class="profile-row-group">
       {rows.map((row,index)=><ProfilePageRow key={keys[index]} label={`Przejazd ${index+1}`}
-        summary={formatPassSettings(row)}
+        summary={formatDepthLevels([row.depth])+' mm · '+row.feed+' mm/min · '+probeNumber(row.power/10)+'%'+(row.stop_before?' · postój':'')+(!row.travel?' · stanowisko':'')}
         onClick={()=>nav.open('passes-pass',`Przejazd ${index+1}`,{index})}/>)}
     </div>}
     {rows.map((row,index)=>{
-      if(nav&&(nav.screen.id==='passes'||activeIndex!==index))return null;
+      if(nav&&(nav.screen.id==='vbit-edit'||activeIndex!==index))return null;
       const key=keys[index], expanded=open===key, invalid=!validCorners(row);
       const panel=`${id}-${key}-panel`, title=`${id}-${key}-title`;
       const corners=formatPassCorners(row);
-      const passFields=<>
-        <div class="profile-pass-fields">
-          <ParameterField id={`${id}-${key}-depth`} label="Głębokość · mm" value={row.depth}
-            options={fields[0][2]} min={.001} max={.3} step="any" disabled={disabled} onChange={value=>edit(index,'depth',value)}/>
-          <AppSelect id={`${id}-${key}-feed`} label="Posuw XY · mm/min" value={String(row.feed)}
-            options={feedOptions(row.feed)} disabled={disabled} onChange={value=>edit(index,'feed',value)}/>
-          <ParameterField id={`${id}-${key}-power`} label="Wrzeciono · %" value={row.power}
-            options={fields.find(([key])=>key==='power')[2]} min={1} max={1000} step={1} scale={.1}
-            format={value=>`${value/10}%`} disabled={disabled} onChange={value=>edit(index,'power',value)}/>
-            <ParameterField id={`${id}-${key}-corner-feed`} label="Zakręty i łuki · mm/min" value={row.corner_feed}
-              options={optionalFeedChoices.filter(value=>value<=row.feed)} min={1} max={Number(row.feed)} step="any"
-              emptyLabel="Jak posuw XY" help="Obowiązuje na dojeździe do narożnika i przez cały łuk."
-              disabled={disabled} onChange={value=>edit(index,'corner_feed',value)}/>
-            <ParameterField id={`${id}-${key}-corner-distance`} label="Dojazd · mm" value={row.corner_distance_mm}
-              options={cornerDistances} min={.05} max={5} step="any"
-              help="Odległość od początku wolniejszego odcinka do narożnika lub początku łuku."
-              disabled={disabled} onChange={value=>edit(index,'corner_distance_mm',value)}/>
-        </div>
-        {invalid&&<small class="field-error" role="status">Posuw na zakrętach od 1 mm/min do posuwu XY, dojazd od 0,05 do 5 mm.</small>}
-        <label class="profile-pass-wait"><input id={`${id}-${key}-stop`} type="checkbox"
-          checked={!!row.stop_before} disabled={disabled}
-          onChange={event=>edit(index,'stop_before',event.currentTarget.checked)}/>Zatrzymaj przed przejazdem</label>
-      </>;
-      const estimate=<details class="profile-pass-motion"><summary>Szacunek hamowania</summary>
-        <PassMotionEstimate row={{feed:row.feed,...motion}} info={info}/>
-      </details>;
+      const passFields=<PassFields id={id+'-'+key} row={row} invalid={invalid} disabled={disabled}
+        plunge={plunge} spinUp={spinUp} station={station} edit={(name,value)=>edit(index,name,value)}/>;
       if(nav)return <div class="profile-pass-page" key={key}>
           {passFields}
-          {estimate}
           {rows.length>1&&<button type="button" class="profile-delete" disabled={disabled}
             onClick={()=>remove(index)}><IconTrash size={17} aria-hidden="true"/>Usuń przejazd</button>}
       </div>;
@@ -212,7 +194,6 @@ function PassList({id, rows, disabled, onChange, info, motion}) {
       </div>
       <div class="profile-pass-body" id={panel} role="group" aria-labelledby={title} hidden={!expanded}>
       {passFields}
-      {estimate}
       </div>
     </div>;})}
   </div>;
@@ -232,6 +213,45 @@ export function ParkedPass({controller,job}) {
   </div>;
 }
 
+function GrooveWidthTable({tool,custom,onCustom}) {
+  const tip=Number(tool.tip),angle=Number(tool.angle);
+  const depth=grooveDepth(custom);
+  const validTool=Number.isFinite(nominalGrooveWidth(tip,angle,.1));
+  const invalid=!!custom.trim()&&!Number.isFinite(depth);
+  function result(value){
+    const width=nominalGrooveWidth(tip,angle,value);
+    return Number.isFinite(width)?millimetresToThousandths(width)+' mm':'—';
+  }
+  const error=!validTool?'Sprawdź szerokość końcówki i kąt frezu.':
+    invalid?'Wpisz głębokość większą od zera.':'';
+  return <div class="groove-calculator">
+    <table aria-label="Szerokość rowka z geometrii frezu">
+      <thead><tr><th scope="col">Głębokość</th><th scope="col">Szerokość rowka</th></tr></thead>
+      <tbody>
+        {[.1,.2].map(value=><tr key={value}>
+          <th scope="row">{grooveMm(value)} mm</th><td>{result(value)}</td>
+        </tr>)}
+        <tr>
+          <th scope="row">
+            <label class="groove-input">
+              <input id="groove-depth" type="text" inputMode="decimal" autoComplete="off"
+                placeholder="Własna" aria-label="Własna głębokość w mm" aria-describedby="groove-note"
+                aria-invalid={invalid} value={custom} onInput={e=>onCustom(e.currentTarget.value)}
+                onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();e.currentTarget.blur();}}}/>
+              <span>mm</span>
+            </label>
+          </th>
+          <td><output for="groove-depth" aria-label="Szerokość rowka dla własnej głębokości">{result(depth)}</output></td>
+        </tr>
+      </tbody>
+    </table>
+    <p id="groove-note" class={error?'field-error':'service-hint'} aria-live="polite">
+      {error||'Jeden tor frezu, bez korekty z kalibracji.'}
+      {!error&&(depth<.01||depth>.3)&&' Ta głębokość wykracza poza zakres przejazdu 0,01–0,30 mm.'}
+    </p>
+  </div>;
+}
+
 export function ProfileSettings({controller,profile,creating,locked,deleteButton,onSaved,onCancel,onDirty,
   testSummary,calibrationSummary,cycleActive}) {
   const nav=useContext(ProfileNavigation);
@@ -240,12 +260,16 @@ export function ProfileSettings({controller,profile,creating,locked,deleteButton
   const info=controller.cnc.value.info;
   const [name,setName]=useState(creating?'':profile.name);
   const [tool,setTool]=useState({...base.conditions});
-  const [passes,setPasses]=useState(()=>profileCutPasses(base));
+  const [calculatorDepth,setCalculatorDepth]=useState('');
+  const [overlap,setOverlap]=useState(creating?0:base.isolation_overlap_percent);
+  const [passes,setPasses]=useState(()=>creating?[firstPass()]:profileCutPasses(base));
   const [motion,setMotion]=useState(()=>initialMotion(base));
   const [dirty,setDirty]=useState(false),[error,setError]=useState(''),[saving,setSaving]=useState(false);
   const cutRows=numericPasses(passes);
   const final=cutRows.at(-1);
-  const common=fields.filter(([key])=>commonFields.includes(key));
+  const fromStation=passes.some(row=>!row.travel);
+  const spinUp=passes.find(row=>row.travel)?.travel.spin_up;
+  const common=fields.filter(([key])=>key!=='plunge'||fromStation);
   const schedulesValid=validPasses(cutRows);
   const motionValid=motionKeys.every(key=>motion[key]!==null);
   const motionSummary=[motion.acceleration&&`${motion.acceleration} mm/s²`,
@@ -264,10 +288,12 @@ export function ProfileSettings({controller,profile,creating,locked,deleteButton
     try {
       const payload={action:creating?'profile_create':'profile_update',source:'settings',name:name.trim(),
         profile_id:profile.id,profile_fingerprint:profile.fingerprint,
+        ...(overlap!=null?{isolation_overlap_percent:overlap}:{}),
         ...((motionChanged||creating||(!base.motion&&motionKeys.some(key=>motion[key]!=='')))?
           {motion:Object.fromEntries(motionKeys.filter(key=>motion[key]!=='').map(key=>[key,motion[key]]))}:{}),
         ...(!unchangedCut||creating?{cut_passes:cutRows,corner_feed:null,corner_distance_mm:null}:{}),
         depth:final.depth,feed:final.feed,power:final.power,
+        ...(!fromStation?{plunge:unchangedCut?Number(tool.plunge):final.travel.plunge}:{}),
         ...Object.fromEntries(common.map(([key])=>[key,Number(tool[key])]))};
       if(!await controller.send(payload)){
         setError(controller.profileError.value||'Nie zapisano ustawień.');return;
@@ -284,23 +310,42 @@ export function ProfileSettings({controller,profile,creating,locked,deleteButton
   const renderField=([key,label,options,min,max,step,help])=><ParameterField key={key}
     id={`profile-${key}`} label={label} value={tool[key]??''} options={options} min={min} max={max} step={step} help={help}
     disabled={readonly||disabled} onChange={value=>{setTool({...tool,[key]:value});change();}}/>;
-  const profileName=
-    <label class="parameter-field profile-name-field">Nazwa profilu<input id="profile-name" autoComplete="off" value={name} maxLength="40" disabled={readonly||disabled}
-      placeholder="Np. V30-015" onInput={e=>{setName(e.currentTarget.value);change();}}/></label>;
-  const geometry=<div class="profile-tool-grid">{common.map(renderField)}</div>;
+  const profileName=<ProfileNameField id="profile-name" value={name} maxLength={40} disabled={readonly||disabled}
+    placeholder="Np. V30-015" onInput={e=>{setName(e.currentTarget.value);change();}} deleteButton={deleteButton}/>;
+  const width=!creating&&base.model&&!toolChanged&&Number.isFinite(final?.depth)
+    ?base.model.intercept_mm+base.model.slope*final.depth:null;
+  const widthField=<div class="profile-isolation">
+    <AppSelect id="profile-isolation" label="Szerokość izolacji" value={overlap}
+      placeholder="Według zapisanego projektu" disabled={readonly||disabled}
+      options={[{value:0,label:'1 tor'}, {value:50,label:'2 tory · zakładka 50%'},
+        {value:75,label:'2 tory · zakładka 75%'}]}
+      onChange={value=>{setOverlap(value);change();}}/>
+    {width>0&&overlap!=null&&<small>Pas izolacji {overlap?'do ':''}
+      {(width*(overlap?2-overlap/100:1)).toLocaleString('pl-PL',{maximumFractionDigits:3})} mm</small>}
+    <small>{overlap==null?'Starszy profil zachowuje ustawienie każdej płytki. Wybierz szerokość, aby używać jej we wszystkich projektach.':
+      'Tory obok siebie. Każdy korzysta z przejazdów w głąb z tego profilu.'}</small>
+  </div>;
+  const geometry=<div class="profile-tool-grid">{common.map(renderField)}
+    {fromStation&&<p>Posuw zagłębiania dotyczy przejazdów korzystających z ustawień stanowiska.</p>}
+    <GrooveWidthTable tool={tool} custom={calculatorDepth} onCustom={setCalculatorDepth}/>
+  </div>;
   const motionFields=<>
     <div class="profile-pass-motion-fields">
-      <AppSelect id="profile-acceleration" label="Przyspieszanie i hamowanie X/Y/Z · mm/s²"
+      <AppSelect id="profile-acceleration" label="Przyspieszenie XYZ · mm/s²"
         value={motion.acceleration} options={accelerationChoices} disabled={readonly||disabled}
         onChange={value=>{setMotion({...motion,acceleration:value});change();}}/>
-      <AppSelect id="profile-junction" label="Przejazd przez narożniki · mm"
+      <AppSelect id="profile-junction" label="Odchylenie na zakręcie · mm"
         value={motion.junction_deviation} options={junctionChoices} disabled={readonly||disabled}
         onChange={value=>{setMotion({...motion,junction_deviation:value});change();}}/>
+      {spinUp!=null&&<AppSelect id="profile-spin-up" label="Rozruch wrzeciona" value={spinUp}
+        options={[...new Set([...delays,spinUp])].sort((a,b)=>a-b).map(value=>({value,label:probeNumber(value)+' s'}))}
+        disabled={readonly||disabled} onChange={value=>{setPasses(changeSpinUp(passes,value));change();}}/>}
     </div>
-    <p class="service-hint">Wspólne dla wszystkich przejazdów tego profilu.</p>
+    <p class="service-hint">Dynamika jest wspólna dla profilu.{spinUp!=null&&' Rozruch liczymy raz przed pierwszym przejazdem.'}</p>
+    <ProfileMotionEstimate passes={passes} motion={motion} info={info}/>
   </>;
-  const estimateMotion=Object.fromEntries(motionKeys.filter(key=>motion[key]).map(key=>[key,motion[key]]));
-  const cut=<PassList id="profile-cut" rows={passes} disabled={readonly||disabled} info={info} motion={estimateMotion}
+  const cut=<PassList id="profile-cut" rows={passes} disabled={readonly||disabled}
+    station={probeSettings(controller.cnc.value)} plunge={tool.plunge} spinUp={spinUp}
     onChange={rows=>{setPasses(rows);change();}}/>;
   const guidance=<>
     {readonly&&<p class="service-hint">Profil domyślny ma stałe parametry. Aby zapisać kalibrację, wybierz „Nowy profil”.</p>}
@@ -309,33 +354,26 @@ export function ProfileSettings({controller,profile,creating,locked,deleteButton
     {!motionValid&&<p class="field-error" role="status">Starszy profil ma różne nastawy przejazdów. Wybierz wspólne wartości w Dynamice ruchu.</p>}
     {error&&<p class="field-error" role="alert">{error}</p>}
   </>;
-  const actions=(creating||dirty||!nav)&&<div class="button-row profile-actions">
-    <button class="primary" type="submit" disabled={disabled||(!readonly&&!valid)}>
-      {readonly?'Przejdź do testu':saving?'Zapisywanie…':nav?'Zapisz profil':'Zapisz i przejdź do testu'}</button>
-    {(creating||dirty)&&<button type="button" disabled={nav?saving:disabled} onClick={onCancel}>{nav?'Anuluj zmiany':'Anuluj'}</button>}
-  </div>;
+  const actions=(creating||dirty||!nav)&&<ProfileFormActions
+    onCancel={creating||dirty?onCancel:undefined} cancelDisabled={nav?saving:disabled}
+    disabled={disabled||(!readonly&&!valid)} saving={saving} readonly={readonly}/>;
   const canExport=!creating&&!readonly&&!!profile.model;
   if(nav){
     const page=nav.screen.id;
     const open=(id,title)=>()=>nav.open(id,title);
     if(['test','calibration'].includes(page))return null;
     const overview=<>
-      <header class="profile-overview-heading">
-        <div><h2>{name.trim()||(creating?'Nowy profil':profile.name)}</h2>
-          <p>{passNumber(tool.angle)}° · końcówka {grooveMm(tool.tip)} mm</p>
-        </div>
-        {deleteButton}
-      </header>
-      <h3>Konfiguracja</h3>
+      {profileName}
+      {cut}
+      <h3>Ustawienia wspólne</h3>
+      {widthField}
       <div class="profile-row-group">
-        <ProfilePageRow label="Geometria" summary={`Wejście Z ${passNumber(tool.plunge)} mm/min`} icon={IconAngle}
+        <ProfilePageRow label="Geometria frezu" summary={passNumber(tool.angle)+'° · końcówka '+grooveMm(tool.tip)+' mm'} icon={IconAngle}
           onClick={open('geometry','Geometria')}/>
-        <ProfilePageRow label="Dynamika ruchu"
-          summary={motionValid?(motionSummary||inheritedMotion.label):'Sprawdź ustawienia'} icon={IconGauge}
-          onClick={open('motion','Dynamika ruchu')}/>
-        <ProfilePageRow label="Przejazdy ścieżek"
-          summary={`${passes.length} ${passes.length===1?'przejazd':'przejazdy'} · do ${formatDepthLevels([final.depth])} mm`}
-          icon={IconStack2} onClick={open('passes','Przejazdy ścieżek')}/>
+        <ProfilePageRow label="Dynamika i rozruch"
+          summary={motionValid?[motionSummary||inheritedMotion.label,spinUp!=null?'rozruch '+probeNumber(spinUp)+' s':''].filter(Boolean).join(' · '):'Sprawdź ustawienia'} icon={IconGauge}
+          onClick={open('motion','Dynamika i rozruch')}/>
+
       </div>
       <h3>Sprawdzenie narzędzia</h3>
       <div class="profile-row-group">
@@ -350,18 +388,19 @@ export function ProfileSettings({controller,profile,creating,locked,deleteButton
     </>;
     return <form key={page} class="profile-setup mobile-vbit-settings" onSubmit={save}>
       {page==='vbit-edit'&&overview}
-      {page==='geometry'&&<>{profileName}{geometry}</>}
+      {page==='geometry'&&geometry}
       {page==='motion'&&motionFields}
-      {page.startsWith('passes')&&cut}
+      {page==='passes-pass'&&cut}
       {(page!=='vbit-edit'||creating||dirty||error)&&guidance}
       {actions}
     </form>;
   }
   return <form class="profile-setup" onSubmit={save}>
     {profileName}
-    <fieldset class="profile-fieldset"><legend>Wspólne</legend>{geometry}</fieldset>
-    <fieldset class="profile-fieldset"><legend>Dynamika ruchu</legend>{motionFields}</fieldset>
-    <fieldset class="profile-fieldset"><legend>Frezowanie ścieżek</legend>{cut}</fieldset>
+    <fieldset class="profile-fieldset"><legend>Przejazdy ścieżek</legend>{cut}</fieldset>
+    {widthField}
+    <fieldset class="profile-fieldset"><legend>Geometria frezu</legend>{geometry}</fieldset>
+    <fieldset class="profile-fieldset"><legend>Dynamika i rozruch</legend>{motionFields}</fieldset>
     {guidance}
     {actions}
     {canExport&&<div class="profile-management"><button type="button" disabled={disabled||dirty}

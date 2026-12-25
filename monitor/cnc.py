@@ -13,8 +13,9 @@ import threading
 import time
 from monitor.jobs import JobRunner, parse_program
 from monitor.probes import ZProbe
-from monitor.probe_settings import PROBE_MOTION_FIELDS, ProbeSettings
+from monitor.probe_settings import COMPENSATION_DEFAULTS, PROBE_MOTION_FIELDS, ProbeSettings
 from monitor.surfaces import SurfaceScan
+from monitor.project_grid import grid_status, require_grid
 from monitor.compensation import compensate_program, live_offset
 from monitor.feed import with_xy_feed
 from monitor.pass_parking import append_tool_return, prepare_passes
@@ -122,6 +123,7 @@ class Controller:
         self.manual_status_deadline = None
         self.offset = None
         self.project_datum = None
+        self.project_grid = None
         self.error = "Niepodłączona — połącz przy maszynie."
         self.info = []
         self.jobs = JobRunner()
@@ -181,6 +183,7 @@ class Controller:
             self.project_cycle.fail(error)
         self.calibration.cancel_cycle()
         self.calibration.invalidate("Połączenie CNC zostało przerwane.")
+        self.project_grid = None
         if not (sd_active and link_failure):
             self.project_datum = None
             if self.surface.valid:
@@ -252,6 +255,8 @@ class Controller:
     def _accept_status(self, line):
         """Update cached coordinates from either polling or the job reader."""
         report = parse_status(line)
+        if report["state"].split(":")[0] in ("Alarm", "Home", "Check", "Sleep"):
+            self.project_grid = None
         if report["probe_triggered"] and not self.last_probe.active() and (
             not self.jobs.active() and not self.calibration.runner.active()
         ):
@@ -262,6 +267,7 @@ class Controller:
                 self.offset[:2], self.project_datum["offset"]
             )):
                 self.project_datum = None
+                self.project_grid = None
             scan = self.calibration.scan
             if scan.offset is not None and any(
                 abs(a - b) > 0.002 for a, b in zip(self.offset, scan.offset)
@@ -410,17 +416,8 @@ class Controller:
             else:
                 self.cancel_tcp_retry()
             return
-        self.tcp_retry_at = None
-        ready = self.isolation_recovery_status()
-        if ready and ready["autoPending"]:
-            try:
-                self.resume_isolation({"recovery_id": ready["id"], "confirmed": True}, automatic=True)
-            except (RuntimeError, OSError) as error:
-                self.cancel_tcp_retry()
-                self._close(str(error), link_failure=isinstance(error, OSError))
-                return
-            except ValueError as error:
-                logging.warning("CNC automatic resume skipped: %s", error)
+        # Reconnecting may observe a native SD job. It never authorizes a
+        # new stream, including when a legacy journal requested auto-resume.
         self.cancel_tcp_retry()
 
     def connect_sd_watch(self):
@@ -452,6 +449,24 @@ class Controller:
                           "project_cycle_heartbeat", "profile_test_heartbeat"):
                 # Older open panels may still send heartbeats after an update.
                 return
+            if action in ("job_start", "project_recover", "project_recovery_measure"):
+                raise ValueError("Obróbkę rozpocznij z karty SD w zakładce Projekty.")
+            if action == "probe_settings_save":
+                # Keep former recipe defaults internal. No panel may enable
+                # automatic execution after reconnecting to a controller.
+                allowed = {"revision", "command_revision", "map_clearance_mm", "map_travel_mm_min",
+                           "max_descent_mm", "z_feed_mm_min", *COMPENSATION_DEFAULTS}
+                payload = {k: v for k, v in payload.items() if k in allowed}
+                payload.update(tcp_auto_reconnect=True, tcp_auto_resume=False)
+            if action == "project_interrupt":
+                # This confirmation can outlive the cycle it named. Never
+                # apply it to a later tool. The immediate Stop stays unscoped.
+                cycle = self.project_cycle.record
+                if (payload.get("confirmed") is not True or not self.project_cycle.active()
+                        or cycle["id"] != payload.get("cycle_id")
+                        or cycle["setupId"] != payload.get("setup_id")):
+                    raise ValueError("Etap zmienił się. Sprawdź bieżący projekt.")
+                action = "project_cycle_stop"
             if action in ("job_stop", "probe_stop", "project_cycle_stop", "jog_cancel", "spindle_off", "tcp_retry_cancel"):
                 self.command_revision = secrets.token_hex(16)
             elif (self.transport in ("wifi", "usb") or "command_revision" in payload
@@ -489,6 +504,7 @@ class Controller:
                 "state": self.report["state"] if fresh else None,
                 "position": self.report["position"] if fresh else None,
                 "project_datum": self.project_datum,
+                "project_grid": grid_status(self),
                 "project_cycle": self.project_cycle.status(),
                 "project_sd": self.sd.status(),
                 "project_recovery": self.isolation_recovery_status(),
@@ -637,8 +653,12 @@ class Controller:
                 block = str(error)
         remap_reason = block
         ref = saved["surface"]["reference_xy"]
+        mechanical = saved["stage"] in ("drilling", "outline")
+        if mechanical:
+            remap_reason = "Mapę Z można mierzyć wyłącznie w etapie Ścieżki."
         if not block and (saved.get("needs_z") or abs(self.offset[2]-saved["offset"][2]) > .002):
-            block = "Zera Z nie można potwierdzić. Zmierz Z do wznowienia."
+            block = ("Nie można potwierdzić zera Z. Wznowienie zablokowane." if mechanical else
+                     "Zera Z nie można potwierdzić. Zmierz Z do wznowienia.")
         if not remap_reason and any(abs(a-b) > .01 for a, b in zip(position[:2], ref)):
             remap_reason = "Ustaw narzędzie nad zapisanym punktem odniesienia X/Y."
         first = saved["finished"]
@@ -727,6 +747,7 @@ class Controller:
             self.bind_saved_job(saved)
         datum = saved["datum"]
         if measure:
+            self.project_grid = None
             self.journal.require_z(saved["job_id"])
             saved["needs_z"] = True
             result = self.project_cycle.reserve(datum["setupId"], saved["stage"], datum["id"],
@@ -754,6 +775,7 @@ class Controller:
         self.project_cycle.record.update(phase="cutting", jobId=self.jobs.job_id)
         result["cycle"] = self.project_cycle.status()
         self.project_datum = datum
+        self.surface.inherited = None
         for key, value in saved["surface"].items():
             setattr(self.surface, key, copy.deepcopy(value))
         self.surface.valid, self.surface.reason = True, None
@@ -859,6 +881,7 @@ class Controller:
                 if any(saved[key] != before[key] for key in PROBE_MOTION_FIELDS):
                     reason = "Zmieniono ustawienia sondowania i przejazdów."
                     self.surface.invalidate(reason)
+                    self.project_grid = None
                     self.calibration.invalidate(reason)
                     self.probe.completed_job_id = None
                 return saved
@@ -939,6 +962,10 @@ class Controller:
                     raise
             if action in ("probe_start", "surface_start"):
                 try:
+                    flow = (self.jobs.program or {}).get("pcb_flow") or {}
+                    if (not project_cycle and flow.get("projectSetupId")
+                            and flow.get("kind") in ("drilling", "outline")):
+                        raise ValueError("Pomiar narzędzia jest częścią wykonania etapu.")
                     runner = (
                         self.surface if action == "surface_start"
                         else self.probe
@@ -970,6 +997,7 @@ class Controller:
         offset = live_offset(self._line("$#"))[:2]
         if any(abs(a-b) > .002 for a, b in zip(offset, datum["offset"])):
             self.project_datum = None
+            self.project_grid = None
             raise ValueError("Zero X/Y projektu zmieniło się. Ustaw je ponownie.")
 
     def check_tool_return(self, target, step):
@@ -1076,6 +1104,7 @@ class Controller:
             # A polarity change invalidates every previous contact test.
             self.probe_tested = False
             self.surface.invalidate("Zmiana polaryzacji sondy.")
+            self.project_grid = None
             self.calibration.invalidate("Zmiana polaryzacji sondy.")
 
     def _action(self, action, payload, *, project_cycle=False, reuse_map=None):
@@ -1148,13 +1177,20 @@ class Controller:
                                          "nie uruchamiaj go drugi raz.")
                     if "xy_feed" in payload or payload.get("service_depth"):
                         raise ValueError("Zlecenie PCB wymaga parametrów CAM.")
+                    if (flow.get("projectSetupId") and flow["kind"] in ("drilling", "outline")
+                            and not project_cycle):
+                        raise ValueError("Uruchom narzędzie przez Wykonaj etap.")
                     mechanical_map = bool(project_cycle and
                                           flow["kind"] in ("drilling", "outline"))
                     if mechanical_map:
-                        if not payload.get("surface_map_id") or not getattr(
-                            self.surface, "mechanical", False
-                        ):
-                            raise ValueError("Wykonaj świeży pomiar Z na ramie PCB.")
+                        cycle = self.project_cycle.record
+                        grid = require_grid(self, flow["projectSetupId"], flow["packageId"],
+                                            cycle["thicknessMm"], cycle["baseMapId"],
+                                            self.jobs.program["bounds_mm"])
+                        if (not payload.get("surface_map_id") or not self.surface.mechanical
+                                or self.surface.inherited is not grid or self.surface.state != "completed"
+                                or self.surface.samples != grid["samples"]):
+                            raise ValueError("Brak pomiaru narzędzia dla aktualnej mapy Z.")
                     elif flow["zPreparation"] == "grid3":
                         if not payload.get("surface_map_id") or (
                             getattr(self.surface, "columns", 0) < 3
@@ -1232,6 +1268,19 @@ class Controller:
                     )):
                         surface.invalidate("Zero materiału zmieniło się.")
                         raise ValueError("Zero mapy zmieniło się.")
+                profile = self.calibration.profiles.active
+                if (flow and flow["kind"] == "isolation" and surface is not None
+                        and self.jobs.program.get("cam_profile") == {
+                            "id": profile["id"], "fingerprint": profile["fingerprint"]}):
+                    # Preserve the verified schedule in the same recovery snapshot as the map.
+                    overrides = [row.get("travel") for row in profile.get("cut_passes", [])]
+                    if any(overrides):
+                        travel = {**travel, "isolation_passes": overrides}
+                if flow and mechanical_map and recipes and flow.get("processProfile"):
+                    kind = flow["kind"]
+                    override = recipes.mechanical_travel(flow["processProfile"], kind)
+                    if override:
+                        travel = {**travel, kind + "_travel": override}
                 execution = compensate_program(
                     execution or self.jobs.program, surface, travel=travel,
                     preserve_clearance=not flow,
@@ -1240,7 +1289,6 @@ class Controller:
                     not flow or flow["kind"] != "isolation"
                 ):
                     raise ValueError("Plan z zatrzymaniami uruchom z etapu Ścieżki w projekcie.")
-                profile = self.calibration.profiles.active
                 cycle = self.project_cycle.record
                 native_sd = project_cycle and cycle and cycle.get("delivery") == "sd"
                 if not native_sd:
@@ -1324,6 +1372,7 @@ class Controller:
                 self._line(command)
                 # Changing zero invalidates the cached work offset.
                 if action.startswith("zero_"):
+                    self.project_grid = None
                     if action == "zero_xy":
                         self.project_datum = None
                     self.probe.completed_job_id = None

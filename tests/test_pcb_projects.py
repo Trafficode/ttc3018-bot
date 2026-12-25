@@ -193,6 +193,26 @@ class PcbProjectTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "przejazdy"):
                 self.store.prepare({**payload, "isolationPasses": invalid})
 
+    def test_profile_lanes_are_consistent_with_cam(self):
+        selected = {**profile(), "isolation_overlap_percent": 75}
+        self.cnc.calibration.profiles.status = lambda: {"profiles": [selected]}
+        payload = {"packageId": self.package["id"], "stage": "isolation",
+                   "thicknessMm": 1.6, "profileId": selected["id"],
+                   "fingerprint": selected["fingerprint"]}
+        with self.assertRaisesRegex(ValueError, "Szerokość izolacji"):
+            self.store.prepare(payload)
+        with self.assertRaisesRegex(ValueError, "Szerokość izolacji"):
+            self.store.prepare({**payload, "isolationPasses": 2, "isolationOverlapPercent": 50})
+        run = self.store.prepare({**payload, "isolationPasses": 2, "isolationOverlapPercent": 75})
+        self.assertEqual(run["stageStates"]["isolation"]["isolationOverlapPercent"], 75)
+        self.assertEqual(self.cnc.actions, [])
+
+    def test_retired_operation_cannot_be_requested_from_panel(self):
+        for op in ("prepare", "measure", "execute", "load"):
+            with self.subTest(op=op), self.assertRaisesRegex(ValueError, "Nieobsługiwany etap"):
+                self.store.panel_request(op, {"stage": "cleanup"})
+        self.assertEqual(self.cnc.actions, [])
+
     def test_zero_before_thickness_then_prepare_all_stages_without_disconnect(self):
         self.cnc.connected = True
         run = self.store.create_setup({"packageId": self.package["id"]})
@@ -301,7 +321,8 @@ class PcbProjectTests(unittest.TestCase):
         run = self.load("drilling", self.prepare("drilling"))
         self.cnc.probe.completed_job_id = self.cnc.jobs.job_id
         state = self.store.state(self.store.read(run["id"]))
-        self.assertTrue(state["stageStates"]["drilling"]["zReady"])
+        # A lone touch without the shared surface cannot authorise the cut.
+        self.assertFalse(state["stageStates"]["drilling"]["zReady"])
         self.cnc.job_state = "completed"
         state = self.store.state(self.store.read(run["id"]))
         drilling = state["stageStates"]["drilling"]

@@ -1,7 +1,7 @@
 # ---------------------------------------------------------------------------
 # cam_geometry.py
-# 2026-11-13
-# - Shared board geometry and independent mechanical/isolation preparation.
+# 2026-12-23
+# - Verify fitted isolation before considering any reduction of copper.
 # ---------------------------------------------------------------------------
 """Geometry-only CAM: no machine, serial, network or controller dependencies."""
 
@@ -25,8 +25,8 @@ from shapely.errors import GEOSException
 from monitor.jobs import WORD, parse_program
 from monitor.corner_feed import DEFAULT_CORNER_DISTANCE, corner_distances, corner_moves
 from monitor.profiles import (calibration_applies, check_cam_program, cut_schedule,
-                              v_outline_schedule)
-from monitor.milling_time import milling_motion
+                              spindle_start, v_outline_schedule)
+from monitor.milling_time import milling_motion, profile_motion
 from monitor.isolation import validate_isolation_overlap, validate_isolation_passes
 
 ENGINE = "bark-planar-isolation/1;gerbonara/1.6.3;shapely/2.2.0"
@@ -34,6 +34,8 @@ MARGIN = .008
 TOLERANCE = .005
 NC_GRID = .00001
 TRIM_PATH_GRID = 5 * NC_GRID
+MAX_TRIM_SITES = 30000
+COARSE_TRIM_STEP = .065
 
 
 def polygons(shape):
@@ -401,6 +403,16 @@ def remaining_lanes(lanes, first_sweep, diameter):
     return result
 
 
+def dense_contours(copper):
+    """Estimate the upper sampling budget without allocating a dense grid."""
+    from shapely import get_num_coordinates
+    if copper.length > MAX_TRIM_SITES * COARSE_TRIM_STEP:
+        return True
+    return get_num_coordinates(
+        copper.segmentize(COARSE_TRIM_STEP)
+    ) > MAX_TRIM_SITES
+
+
 def trimmed_contour_paths(copper, diameter):
     """Share tight gaps at their medial line instead of merging tool offsets.
 
@@ -415,8 +427,9 @@ def trimmed_contour_paths(copper, diameter):
     # polygon. A modestly coarser retry still goes through NC sweep review.
     sample = .05
     from shapely import get_num_coordinates
-    if get_num_coordinates(copper.segmentize(sample)) > 30000:
-        sample = .065
+    if (copper.length > MAX_TRIM_SITES * sample
+            or get_num_coordinates(copper.segmentize(sample)) > MAX_TRIM_SITES):
+        sample = COARSE_TRIM_STEP
     sites = {}
     for owner, target in enumerate(targets):
         for ring in [target.exterior, *target.interiors]:
@@ -425,8 +438,12 @@ def trimmed_contour_paths(copper, diameter):
                 if point in sites and sites[point] != owner:
                     raise ValueError("Stykające się obszary miedzi wymagają poprawy projektu.")
                 sites[point] = owner
-        if len(sites) > 30000:
-            raise ValueError("Zbyt złożony layout do zwężania padów.")
+        if len(sites) > MAX_TRIM_SITES:
+            raise ValueError(
+                "Nie udało się potwierdzić izolacji dla tego rowka. "
+                "Zwężanie padów przekracza limit obliczeń. "
+                "Sprawdź odstępy na PCB lub wybierz węższy rowek próbny."
+            )
     # Break exact collinear/cocircular degeneracies deterministically. GEOS
     # can otherwise omit cell fragments for regular rows of boundary sites.
     # The perturbation is only one NC grid unit, far below MARGIN/TOLERANCE.
@@ -583,12 +600,13 @@ def _motion(paths, profile, clearance, outline=None):
             if explicit:
                 lines.append(f"; BARK_BEETLE_PASS {kind} {number} {int(stop)}")
             if spindle != row["power"] or stop:
+                lines.extend(spindle_start(row, spindle is None or stop))
                 spindle = row["power"]
-                lines.extend([f"M3 S{spindle:g}", "G4 P2"])
+            plunge = row.get("travel", {}).get("plunge", conditions["plunge"])
             for path in paths:
                 x, y = path[0]
                 lines.extend([f"G0 X{x:.5f} Y{y:.5f}",
-                              f"G1 Z{-row['depth']:.5f} F{conditions['plunge']:g}"])
+                              f"G1 Z{-row['depth']:.5f} F{plunge:g}"])
                 moves = corner_moves(path, row["feed"],
                                      row.get("corner_feed") if kind == "isolation" else None,
                                      row.get("corner_distance_mm", DEFAULT_CORNER_DISTANCE),
@@ -653,11 +671,19 @@ def verify_sweep(copper, stock, program, diameter, *, allow_loss=False):
     return _measure_sweep(copper, stock, program, diameter, allow_loss=allow_loss)[0]
 
 
+def rounded_sweep(paths, radius):
+    """Offset dense paths independently with the same chord resolution."""
+    if len(getattr(paths, "geoms", ())) > 256:
+        from shapely import buffer
+        return union_all(buffer(get_parts(paths), radius, quad_segs=32))
+    return paths.buffer(radius, quad_segs=32)
+
+
 def _measure_sweep(copper, stock, program, diameter, *, allow_loss=False,
-                   edge_ground=None, shared_border=None):
+                   edge_ground=None, shared_border=None, missed=None):
     """Reject copper loss, unreachable boundaries and remaining-stock shorts."""
     paths = emitted_paths(program)
-    swept = paths.buffer(diameter / 2, quad_segs=32)
+    swept = rounded_sweep(paths, diameter / 2)
     loss = swept.intersection(copper.buffer(-.001)).area
     required = copper.boundary
     if edge_ground is not None:
@@ -669,6 +695,8 @@ def _measure_sweep(copper, stock, program, diameter, *, allow_loss=False,
         # reliefs, mounting voids and all signal edges remain required.
         required = required.difference(shared_border)
     inaccessible = required.difference(swept.buffer(TOLERANCE + MARGIN))
+    if missed is not None:
+        missed.extend(list(part.coords) for part in get_parts(inaccessible) if part.length)
     findings, notices = [], []
     # Pad trimming permits the cutter footprint to overlap copper from a
     # genuine gap. It never permits a centreline to drill across a copper land.
@@ -901,6 +929,8 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
     copper, stock, transform = transform_geometry(
         copper, stock, project["side"])
     original = copper
+    from monitor.pad_isolation import audit, finish, fitted_attempts, read_policy
+    rule = read_policy(data, directory, transform["matrix"])
     epsilon, ground = isolation_policy(data, directory, copper, transform)
     original_ground = ground
     growth = None
@@ -955,6 +985,34 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
         return _plan(data, project, profile, clearance, directory, diameter, emit,
                      allow_pad_trim, isolation_passes, isolation_overlap_percent, overcut_mm,
                      grow=False, reuse=reuse)
+    fitted = False
+    fitted_turns, turn_witness = 0, None
+    if (not channel and not checks["passed"] and allow_pad_trim
+            and dense_contours(copper)):
+        # A numerical margin can seal an otherwise machinable gap. Try
+        # fitting the full cutter before the bounded Voronoi trim solver.
+        from monitor.fitted_isolation import fitted_trials
+        try:
+            for trial, witness, turns in fitted_attempts(
+                    fitted_trials(copper, stock, diameter), rule, data, project,
+                    directory, transform["matrix"], copper, original_ground, diameter):
+                ordered = order_isolation_paths(trial)
+                code, proposed = emit(ordered, profile, clearance)
+                test, cut = _measure_sweep(
+                    copper, stock, proposed, diameter, allow_loss=True
+                )
+                if (test["passed"] and stock.covers(cut)
+                        and cut.intersection(copper).area <= .0001
+                        and (witness is None or cut.buffer(TOLERANCE).covers(witness))):
+                    paths, content, program = ordered, code, proposed
+                    checks, swept = test, cut
+                    shared_mm = 0
+                    fitted = trimmed = True
+                    fitted_turns, turn_witness = turns, witness
+                    break
+        except (ValueError, GEOSException):
+            # The original planner owns all failure and review decisions.
+            pass
     if not channel and not checks["passed"] and allow_pad_trim:
         shared_mm = 0
         paths = order_isolation_paths(trimmed_contour_paths(copper, diameter))
@@ -966,9 +1024,11 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
     if channel:
         used = epsilon
     else:
-        paths, content, program, checks, swept, edge_ground, used = optimize_isolation(
-            paths, content, program, checks, swept, copper, stock, profile, diameter,
-            clearance, trimmed, epsilon, ground, emit)
+        used = 0
+        if not fitted:
+            paths, content, program, checks, swept, edge_ground, used = optimize_isolation(
+                paths, content, program, checks, swept, copper, stock, profile, diameter,
+                clearance, trimmed, epsilon, ground, emit)
         if checks["passed"]:
             recovery = fallback_reliefs(data, project, directory, transform, original,
                                         original_ground, diameter, swept, stock)
@@ -1030,6 +1090,18 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
             paths, content, program, extended = candidate, code, proposed, count
             checks.update(verified)
             swept = covered
+    # Recovery, widening or a join extension must not convert a fitted
+    # no-loss solution into an unreviewed trim or an out-of-stock cut.
+    if fitted and checks["passed"] and (recovery or passes == 2 or overcut_mm):
+        damage = swept.intersection(copper)
+        outside = swept.difference(stock)
+        if damage.area > .0001 or not outside.is_empty:
+            point = (outside if not outside.is_empty
+                     else damage).representative_point()
+            checks["passed"] = False
+            checks["findings"].append({
+                "message": "Dodatkowy przejazd narusza miedź lub granicę PCB.",
+                "x": point.x, "y": point.y})
     if recovery and not swept.buffer(TOLERANCE).covers(required):
         point = required.difference(swept.buffer(TOLERANCE)).representative_point()
         checks["passed"] = False
@@ -1054,6 +1126,41 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
             return _plan(data, project, profile, clearance, directory, diameter, emit,
                          allow_pad_trim, isolation_passes, isolation_overlap_percent, overcut_mm,
                          grow=False, reuse=reuse)
+    # Preview, estimate and production share this stage. Original Gerber
+    # ownership and the actual rounded cutter sweep remain authoritative.
+    auto = None
+    missed = []
+    if rule and checks["passed"] and swept.intersection(original).area <= .0001:
+        baseline = swept
+        paths, content, program, candidate, auto = finish(
+            rule, data, project, directory, transform["matrix"], original, stock,
+            paths, content, program, swept, diameter, emit, profile, clearance,
+            allow_growth=not (channel or growth or edge_ground or passes > 1 or
+                              overcut_mm or profile.get("outline_feed") is not None))
+        auto["thermalTurns"] = fitted_turns
+        if auto["groundToEdge"]:
+            edge_ground = original_ground
+        if candidate is not baseline:
+            if auto["mergedIslands"] or auto["singleLaneStrips"]:
+                # Only a previously swept boundary in the validated growth
+                # area can be retired. Keep all other accessibility warnings.
+                border = baseline.difference(candidate).buffer(MARGIN + TOLERANCE)
+            checks, swept = _measure_sweep(
+                copper, stock, program, diameter, allow_loss=trimmed, edge_ground=edge_ground,
+                shared_border=border, missed=missed)
+            if (not stock.covers(swept) or swept.intersection(original).area > .0001
+                    or (turn_witness is not None and not swept.buffer(TOLERANCE).covers(turn_witness))
+                    or (recovery and not swept.buffer(TOLERANCE).covers(required))
+                    or (channel and channel.verify(original, stock, swept) is None)
+                    or (growth and not _stock_owners(original, stock, swept, additions, cutouts))):
+                raise ValueError("Nie potwierdzono ochrony miedzi i połączeń termicznych.")
+        residual = audit(rule, data, project, transform["matrix"], original, stock, swept, auto)
+        if residual:
+            point = residual[0][-1].representative_point()
+            checks["passed"] = False
+            checks["findings"].insert(0, {"message":
+                "Pozostała wyspa między padami. Sprawdź odstępy i rowek przy " +
+                ", ".join(auto["unresolved"][:16]) + ".", "x": point.x, "y": point.y})
     outline = None
     if checks["passed"] and profile.get("outline_feed") is not None:
         final_edge = v_outline_schedule(profile)[-1]
@@ -1103,7 +1210,10 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
                                   *[list(ring.coords) for ring in region.interiors]]
                                  for region in polygons(removed)],
                "padTrimReviewId": review["id"] if review else None}
+    if missed and emit is _motion:
+        preview["missedEdges"] = missed
     report = {"engine": ENGINE, "transform": transform,
+              "autoIsolation": auto,
               "diameterMm": diameter, "depthMm": depth,
               "depthPasses": len(levels), "depthLevelsMm": levels,
               "cutPasses": schedule,
@@ -1125,16 +1235,18 @@ def _plan(data, project, profile, clearance, directory, diameter, emit,
               "commands": len(program["lines"]),
               "optimization": {"beforeCommands": len(before_program["lines"]),
                                "commonLineMm": shared_mm,
-                               "beforeMotion": milling_motion(before_program),
+                               "beforeMotion": profile_motion(before_program, profile),
                                "simplifyMm": used,
                                "groundToEdge": edge_ground is not None,
                                "sharedPour": channel is not None,
+                               "fittedContours": fitted,
                                "sharedPourFallback": not reuse,
                                "recoveredThermalPaths": len(recovery[0]) if recovery else 0,
-                               "mergedIslands": sum(not edge for _, _, edge, _ in additions) if growth else joined,
+                               "mergedIslands": sum(not edge for _, _, edge, _ in additions) if growth else (
+                                   joined + (auto["mergedIslands"] - int(auto["groundToEdge"]) if auto else 0)),
                                "mergedOtherPours": sum(not g for _, g, _, _ in additions) if growth else (
                                    joined if channel and not channel.ground else 0)},
-              "millingMotion": milling_motion(program) if checks["passed"] else None,
+              "millingMotion": profile_motion(program, profile) if checks["passed"] else None,
               "vOutline": {"feedMmMin": edge_feed, "depthMm": edge_depth, "power": edge_power,
                            "diameterMm": edge_diameter, "passes": v_outline_schedule(profile)}
                           if outline and checks["passed"] else None,

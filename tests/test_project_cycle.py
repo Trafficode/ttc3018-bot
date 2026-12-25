@@ -14,13 +14,14 @@ from monitor.sd_project import SdProject
 import test_pcb_projects as fixtures
 from test_probes import Port
 
+
 class ProjectCycleTests(unittest.TestCase):
     def setUp(self):
         fixture=fixtures.PcbProjectTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
         self.fixture=fixture
         self.cnc=Controller();self.cnc.port=Port();self.cnc.info=['$6=1','$13=0']
-        self.cnc._accept_status('<Idle|MPos:0,0,6|WCO:0,0,5|Pn:P>')
-        self.cnc._accept_status('<Idle|MPos:0,0,6|WCO:0,0,5>')
+        self.cnc._accept_status('<Idle|MPos:-1,-1,6|WCO:0,0,5|Pn:P>')
+        self.cnc._accept_status('<Idle|MPos:-1,-1,6|WCO:0,0,5>')
         self.isolation=self.cnc.calibration.profiles.create({'source':'manual','name':'Fixture',
             'tip':.1,'angle':30,'feed':60,'plunge':5,'power':300,'depth':.08,
             'samples':[{'depth':.08,'width':1,'measured_width':.8}]})
@@ -44,10 +45,49 @@ class ProjectCycleTests(unittest.TestCase):
             return ['[GC:G0 G54 G21 G90 G94 M5]']
         self.line_patch=patch.object(self.cnc,'_line',side_effect=line);self.line_patch.start();self.addCleanup(self.line_patch.stop)
 
+    def measure_base(self, slope=0, **kw):
+        self.run_cycle(self.request(forProject=True, **kw), True)
+        self.wait_phase("probing")
+        self.complete_probe(slope=slope)
+        self.cnc.project_cycle.tick(self.cnc)
+        self.assertTrue(self.cnc.status()["project_grid"])
+        self.assertFalse(self.cnc.jobs.active())
+        self.cnc._accept_status("<Idle|MPos:-1,-1,6|WCO:0,0,5>")
+        self.cnc.port.writes.clear()
+
+    def run_cycle(self, payload, measure_only=False):
+        # Keep low-level coverage of pre-SD senders and their journals. The
+        # public execution route below never admits a new streamed program.
+        if measure_only or payload.get("delivery") == "sd":
+            return self.store.execute(payload, measure_only)
+        return self.store._reserve_cycle(payload, False, "stream")
+
+    def test_only_sd_can_start_production_even_from_an_old_panel(self):
+        self.assertEqual(self.store.workspace_status()["delivery"], "sd")
+        with self.assertRaisesRegex(ValueError, "karty SD"):
+            self.store.execute(self.request(delivery="stream"))
+        with self.assertRaisesRegex(ValueError, "Wi-Fi"):
+            self.store.execute(self.request())
+        with self.assertRaises(ValueError):
+            self.store.update_workspace({"revision":self.store.workspace["revision"],
+                                         "changes":{"delivery":"stream"}})
+        for action in ("job_start", "project_recover", "project_recovery_measure"):
+            with self.assertRaisesRegex(ValueError, "karty SD"):
+                self.cnc.panel_action(action, {"confirmed":True})
+        self.assertEqual(self.cnc.port.writes, [])
+        self.cnc.transport = "wifi"
+        self.store.execute(self.request())
+        self.assertEqual(self.wait_phase("probing")["delivery"], "sd")
+        self.complete_probe()
+        self.cnc.project_cycle.tick(self.cnc)
+        self.assertEqual(self.cnc.sd.phase, "parking")
+        self.assertFalse(any(b"SD/Run" in row for row in self.cnc.port.writes))
+
     def request(self,kind='isolation',**extra):
         profile={'isolation':self.isolation,'drilling':self.fixture.drill,'outline':self.fixture.outline}[kind]
         return {'setupId':self.run['id'],'stage':kind,'thicknessMm':1.6,'profileId':profile['id'],
             'fingerprint':profile['fingerprint'],'confirmed':True,'fixed_probe':True,
+            'baseMapId':(self.cnc.project_grid or {}).get('id'),
             'position':self.cnc.report['position'][:],'columns':3,'rows':3,'distance':1.4,'feed':20,**extra}
 
     def test_project_runs_without_panels_and_accepts_explicit_controls(self):
@@ -55,7 +95,7 @@ class ProjectCycleTests(unittest.TestCase):
             with self.subTest(transport=transport):
                 self.setUp()
                 self.cnc.transport = transport
-                started = self.store.execute(self.request())
+                started = self.run_cycle(self.request())
                 self.wait_phase("probing")
                 self.complete_probe()
                 future = time.monotonic() + 30
@@ -87,7 +127,7 @@ class ProjectCycleTests(unittest.TestCase):
 
     def test_project_stale_machine_status_still_aborts_probe(self):
         self.cnc.transport = "wifi"
-        self.store.execute(self.request())
+        self.run_cycle(self.request())
         self.wait_phase("probing")
         self.cnc.report_time = time.monotonic() - 4
         self.cnc.surface.tick(self.cnc)
@@ -108,6 +148,7 @@ class ProjectCycleTests(unittest.TestCase):
                                self.fixture.progress,self.cnc)
         self.assertEqual(restored.workspace_status(), edited)
         self.cnc.project_datum.update(setupId=edited["setupId"])
+        self.measure_base(setupId=edited['setupId'], columns=edited['columns'], rows=edited['rows'])
         start = self.request("drilling", setupId=edited["setupId"], workspace_revision=edited["revision"],
                              command_revision=self.cnc.command_revision)
         with self.assertRaisesRegex(ValueError, "Projekt lub etap"):
@@ -181,30 +222,31 @@ class ProjectCycleTests(unittest.TestCase):
     def receive(self,value):
         self.cnc.port.receive+=value.encode();self.cnc.last_probe.tick(self.cnc)
 
-    def complete_probe(self, parking_height=0):
+    def complete_probe(self, parking_height=0, slope=0):
         scan=self.cnc.last_probe
         x,y=scan.reference_xy if scan is self.cnc.surface else (0,0)
         self.receive(f'[PRB:{x},{y},5:1]\nok\n<Idle|MPos:{x},{y},4.998|Pn:P>\n')
         travel_z=5+scan.clearance if scan is self.cnc.surface else 6
         self.receive(f'ok\nok\n<Idle|MPos:{x},{y},{travel_z}|WCO:0,0,5>\n')
-        if scan is self.cnc.surface:
+        if scan is self.cnc.surface and not scan.mechanical:
             for point in scan.points:
                 x,y=point['x'],point['y']
                 self.receive(f'ok\n<Idle|MPos:{x},{y},{travel_z}|WCO:0,0,5>\n')
-                if travel_z>6:
+                if not scan.adaptive and travel_z>6:
                     self.receive(f'ok\n<Idle|MPos:{x},{y},6>\n')
-                z = 5 + (parking_height if point.get("parking") else 0)
+                z = 5 + (parking_height if point.get("parking") else slope*(x+1))
                 self.receive(f'[PRB:{x},{y},{z}:1]\nok\n<Idle|MPos:{x},{y},{z-.002}|Pn:P>\n')
+                travel_z = 5 + scan.clearance
                 self.receive(f'ok\n<Idle|MPos:{x},{y},{travel_z}|WCO:0,0,5>\n')
         self.assertEqual(scan.state,'completed')
 
     def test_execute_prepares_then_maps_then_queues_one_compensated_cut(self):
         self.cnc.action('probe_settings_save',{
             'revision':self.cnc.probe_settings.status()['revision'],
-            'max_descent_mm':10,'xy_feed_mm_min':85,'travel_clearance_mm':4,
+            'max_descent_mm':10,'xy_feed_mm_min':85,'travel_clearance_mm':4,'map_travel_mm_min':125,
             'z_feed_mm_min':30,
         })
-        result=self.store.execute(self.request())
+        result=self.run_cycle(self.request())
         self.wait_phase('probing')
         self.assertEqual(self.cnc.surface.columns,3)
         self.assertNotIn('lease',self.cnc.status()['project_cycle'])
@@ -212,7 +254,8 @@ class ProjectCycleTests(unittest.TestCase):
         self.complete_probe();self.cnc.project_cycle.tick(self.cnc)
         self.assertEqual(self.cnc.project_cycle.record['phase'],'cutting')
         self.assertTrue(self.cnc.jobs.active());self.assertTrue(self.cnc.jobs.status()['compensated'])
-        self.assertIn(b'G0Z4\n',self.cnc.port.writes)
+        self.assertIn(b'G90G1Z1.0000F125\n',self.cnc.port.writes)
+        self.assertIn(b'G1X-1.7500Y-1.7500F125\n', self.cnc.port.writes)
         codes=[row['code'] for row in self.cnc.jobs.execution['lines']]
         travel=codes.index('G1X0Y0F85')
         self.assertTrue(any(code=='G0Z4.0000' for code in codes[:travel]))
@@ -234,7 +277,7 @@ class ProjectCycleTests(unittest.TestCase):
 
     def prepare_sd_file(self):
         self.cnc.transport = "wifi"
-        result = self.store.execute(self.request(delivery="sd"))
+        result = self.run_cycle(self.request(delivery="sd"))
         self.wait_phase("probing")
         self.complete_probe()
         self.cnc.project_cycle.tick(self.cnc)
@@ -251,92 +294,53 @@ class ProjectCycleTests(unittest.TestCase):
                    "command_revision": self.cnc.command_revision}
         return sd, original, payload
 
-    def start_inset_grid(self, reference=(-1, -2), delivery="sd"):
+    def start_inset_grid(self, reference=(-1, -1), delivery="sd"):
         make_program = self.fixture.cam.program
 
         def inset_program(*args):
             program = make_program(*args)
             program["content"] = (program["content"]
-                .replace("X10 ", "X47.58625 ").replace("Y10", "Y27.58625")
+                .replace("X10 ", "X17.58625 ").replace("Y10", "Y17.58625")
                 .replace("X0 ", "X0.4135 ").replace("Y0", "Y0.41375"))
             return program
 
         self.fixture.cam.program = inset_program
         self.cnc.transport = "wifi"
         self.cnc._accept_status(f"<Idle|MPos:{reference[0]},{reference[1]},6|WCO:0,0,5>")
-        self.store.execute(self.request(delivery=delivery, columns=5, rows=4))
+        self.run_cycle(self.request(delivery=delivery, columns=5, rows=4))
         self.wait_phase("probing")
         return self.cnc.surface
 
-    def test_sd_measures_parking_before_inset_grid_and_waits_for_start(self):
-        self.cnc.action("probe_settings_save", {
-            "revision": self.cnc.probe_settings.status()["revision"],
-            "max_descent_mm": 10, "xy_feed_mm_min": 100, "travel_clearance_mm": .6,
-            "z_feed_mm_min": 20,
-        })
+    def test_sd_grid_includes_datum_and_outline_even_when_copper_is_inset(self):
         scan = self.start_inset_grid()
-        self.assertEqual(scan.reference_xy, [-1, -2])
-        self.assertEqual(scan.status()["total"], 21)
-        self.assertEqual(scan.points[0], {"x": 0, "y": 0, "number": 1, "parking": True})
-        self.assertEqual(scan.area, {"X": [.4135, 47.58625], "Y": [.41375, 27.58625]})
-        self.complete_probe(parking_height=.125)
-        self.assertEqual(scan.status()["completed"], 21)
-        self.assertEqual(sum(b"G10" in cmd for cmd in self.cnc.port.writes), 1)
-        self.assertEqual(height_at(scan, .4135, .41375), 0)
-        with self.assertRaises(ValueError):
-            height_at(scan, 0, 0)
-        with self.assertRaises(ValueError):
-            parking(scan, scan.probe_limits, (0, .1))
-        self.cnc.project_cycle.tick(self.cnc)
-        sd = self.cnc.sd
-        self.assertEqual(sd.phase, "parking", self.cnc.project_cycle.status())
-        self.assertEqual(sd.data["park"], [0, 0, 2.125])
-        self.assertEqual(sd.data["passes"][-1]["end"], [0, 0, 17.125])
-        self.assertIn("G0Z0.7250", sd.data["passes"][0]["content"])
-        for position in (".4135,27.58625,7.125", "0,0,7.125", "0,0,7.125"):
-            with patch("time.monotonic", return_value=sd.command_at + .01):
-                self.cnc._accept_status(f"<Idle|MPos:{position}|WCO:0,0,5>")
-                sd.tick()
-        self.assertEqual(sd.phase, "ready")
-        self.assertFalse(any(b"SD/Run" in cmd or b"M3" in cmd for cmd in self.cnc.port.writes))
-
-    def test_parking_miss_stops_before_grid_and_sd(self):
-        scan = self.start_inset_grid()
-        self.receive("[PRB:-1,-2,5:1]\nok\n<Idle|MPos:-1,-2,4.998|Pn:P>\n")
-        self.receive("ok\nok\n<Idle|MPos:-1,-2,8|WCO:0,0,5>\n")
-        self.assertIn(b"G1X0.0000Y0.0000F100\n", self.cnc.port.writes)
-        self.receive("ok\n<Idle|MPos:0,0,8|WCO:0,0,5>\n")
-        self.receive("ok\n<Idle|MPos:0,0,6|WCO:0,0,5>\n")
-        self.assertEqual(scan.attempt["phase"], "parking")
-        self.assertLessEqual(scan.attempt["distanceMm"], 1.4 + 1e-9)
-        self.assertIn(b"G90G38.3Z-0.4000F20\n", self.cnc.port.writes)
-        self.receive("[PRB:0,0,4.6:0]\nok\n<Idle|MPos:0,0,4.6|WCO:0,0,5>\n")
-        self.cnc.project_cycle.tick(self.cnc)
-        self.assertEqual(self.cnc.project_cycle.record["phase"], "failed")
-        self.assertFalse(scan.valid)
-        self.assertEqual(scan.samples, [])
-        self.assertIsNotNone(self.cnc.project_datum)
-        self.assertFalse(self.cnc.port.closed)
-        self.assertFalse(self.cnc.sd.active() or self.cnc.jobs.active())
-        self.assertFalse(any(b"M3" in cmd or b"SD/Run" in cmd for cmd in self.cnc.port.writes))
-
-    def test_inset_grid_reuses_reference_at_origin(self):
-        scan = self.start_inset_grid(reference=(0, 0))
-        self.assertEqual(len(scan.points), 20)
+        self.assertEqual(scan.reference_xy, [-1, -1])
+        self.assertEqual(scan.status()["total"], 20)
+        self.assertEqual(scan.area, {"X": [-1.75, 21.75], "Y": [-1.75, 21.75]})
+        self.assertFalse(any(p.get("parking") for p in scan.points))
         self.complete_probe()
+        self.assertEqual(height_at(scan, 0, 0), 0)
+        self.assertEqual(height_at(scan, 21.5, 21.5), 0)
+        with self.assertRaises(ValueError):
+            height_at(scan, 22, 21)
         self.cnc.project_cycle.tick(self.cnc)
         self.assertEqual(self.cnc.sd.data["park"], [0, 0, 2])
+        self.assertEqual(self.cnc.sd.data["passes"][-1]["end"], [-1, -1, 17])
+
+    def test_start_requires_the_same_reference_before_any_xy_motion(self):
+        with self.assertRaisesRegex(ValueError, "odniesienia"):
+            self.start_inset_grid(reference=(0, 0))
+        self.assertEqual(self.cnc.port.writes, [])
 
     def test_stream_without_stops_only_needs_tool_reference(self):
         scan = self.start_inset_grid(delivery="stream")
         self.assertEqual(len(scan.points), 20)
         self.complete_probe()
         self.cnc.project_cycle.tick(self.cnc)
-        self.assertEqual(self.cnc.jobs.execution["tool_return"]["position"], [-1, -2, 17])
+        self.assertEqual(self.cnc.jobs.execution["tool_return"]["position"], [-1, -1, 17])
 
     def test_sd_parking_refreshes_idle_after_slow_preparation(self):
         self.cnc.transport = "wifi"
-        self.store.execute(self.request(delivery="sd"))
+        self.run_cycle(self.request(delivery="sd"))
         self.wait_phase("probing")
         self.complete_probe()
         original_save = self.cnc.journal.save_sd
@@ -441,7 +445,7 @@ class ProjectCycleTests(unittest.TestCase):
         self.cnc.sd.tick()
         self.assertEqual(sd.status()["percentRead"], 45.5)
         self.assertEqual(attached.writes, [])
-        self.cnc._status = lambda **_: self.cnc._accept_status("<Idle|MPos:0,0,22|WCO:0,0,5>")
+        self.cnc._status = lambda **_: self.cnc._accept_status("<Idle|MPos:-1,-1,22|WCO:0,0,5>")
         self.cnc._status()
         sd.tick()
         self.assertEqual(sd.status()["finished"], 0)
@@ -449,7 +453,7 @@ class ProjectCycleTests(unittest.TestCase):
         sd.tick()
         self.assertEqual(sd.phase, "completed")
         self.assertEqual(sd.status()["finished"], 1)
-        self.assertEqual(self.cnc.project_datum["toolChange"]["position"], [0, 0, 17])
+        self.assertEqual(self.cnc.project_datum["toolChange"]["position"], [-1, -1, 17])
         self.assertTrue(self.store.state(self.store.read(self.run["id"]))["stageStates"]["isolation"]["done"])
 
     def test_sd_finish_survives_timeout_during_verification_and_reconnect(self):
@@ -457,7 +461,7 @@ class ProjectCycleTests(unittest.TestCase):
         sd.observe("SD Print Finish!")
         signal = self.cnc.journal.restore_sd()["finishSignal"]
         self.assertEqual(signal, {"index": 0, "file": name, "time": sd.status()["finishSignalAt"]})
-        self.cnc._accept_status("<Idle|MPos:0,0,22|WCO:0,0,5>")
+        self.cnc._accept_status("<Idle|MPos:-1,-1,22|WCO:0,0,5>")
         with patch.object(self.cnc, "_line", side_effect=ReplyTimeout("Wi-Fi lost")):
             sd.tick()
         self.assertTrue(original.closed)
@@ -468,9 +472,9 @@ class ProjectCycleTests(unittest.TestCase):
         attached = Port()
         attached.readline = Mock(side_effect=[
             b"Grbl 1.1h ['$' for help]\r\n",
-            b"<Idle|MPos:0,0,22>\r\n",
-            b"<Idle|MPos:0,0,22|WCO:0,0,5>\r\n",
-            b"<Idle|MPos:0,0,22>\r\n",
+            b"<Idle|MPos:-1,-1,22>\r\n",
+            b"<Idle|MPos:-1,-1,22|WCO:0,0,5>\r\n",
+            b"<Idle|MPos:-1,-1,22>\r\n",
         ])
         with patch("monitor.cnc.GrblTcp", return_value=attached):
             self.cnc.tcp_retry_at = time.monotonic() - 1
@@ -493,7 +497,7 @@ class ProjectCycleTests(unittest.TestCase):
         self.cnc.sd = restored
         self.cnc.project_datum = None
         self.cnc.surface.valid = False
-        self.cnc._accept_status("<Idle|MPos:0,0,22|WCO:0,0,5>")
+        self.cnc._accept_status("<Idle|MPos:-1,-1,22|WCO:0,0,5>")
         restored.tick()
         self.assertEqual(restored.phase, "completed")
         self.assertEqual(restored.status()["finished"], 1)
@@ -502,7 +506,7 @@ class ProjectCycleTests(unittest.TestCase):
         sd, _, name = self.start_sd_file()
         self.cnc._accept_status(f"<Run|MPos:1,1,6|WCO:0,0,5|SD:45.50,/{name}>")
         sd.tick()
-        self.cnc._accept_status("<Idle|MPos:0,0,22|WCO:0,0,5>")
+        self.cnc._accept_status("<Idle|MPos:-1,-1,22|WCO:0,0,5>")
         sd.observe("Grbl 1.1h ['$' for help]", starting=True)
         sd.reattached(self.cnc.report)
         sd.tick()
@@ -537,7 +541,7 @@ class ProjectCycleTests(unittest.TestCase):
 
     def test_sd_stop_offline_cancels_retry_without_claiming_a_machine_stop(self):
         self.cnc.transport = "wifi"
-        self.store.execute(self.request(delivery="sd"))
+        self.run_cycle(self.request(delivery="sd"))
         self.wait_phase("probing")
         self.complete_probe()
         self.cnc.project_cycle.tick(self.cnc)
@@ -551,8 +555,8 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertEqual(result["finished"], 0)
 
     def reach_tool_return(self):
-        self.cnc._accept_status('<Idle|MPos:2,3,6|WCO:0,0,5>')
-        self.store.execute(self.request())
+        self.cnc._accept_status('<Idle|MPos:-1,-1,6|WCO:0,0,5>')
+        self.run_cycle(self.request())
         self.wait_phase('probing')
         self.complete_probe()
         self.cnc.project_cycle.tick(self.cnc)
@@ -569,9 +573,9 @@ class ProjectCycleTests(unittest.TestCase):
     def test_return_waits_for_idle_and_verified_lift_before_xy(self):
         runner = self.reach_tool_return()
         port = self.cnc.port
-        self.assertEqual(self.cnc.project_datum["referenceXY"], [2, 3])
+        self.assertEqual(self.cnc.project_datum["referenceXY"], [-1, -1])
         self.assertIn(b"M5\n", port.writes)
-        xy = b"G1X2.0000Y3.0000F100\n"
+        xy = b"G1X-1.0000Y-1.0000F100\n"
         start = len(port.writes)
         port.receive += b"<Run|MPos:0,10,6|WCO:0,0,5>\n"
         runner.tick(self.cnc)
@@ -591,7 +595,7 @@ class ProjectCycleTests(unittest.TestCase):
         port.receive += b"ok\n"
         runner.tick(self.cnc)
         self.assertNotEqual(port.writes[-1], b"G0Z17.0000\n")
-        port.receive += b"<Idle|MPos:2,3,8|WCO:0,0,5>\n"
+        port.receive += b"<Idle|MPos:-1,-1,8|WCO:0,0,5>\n"
         runner.tick(self.cnc)
         runner.tick(self.cnc)
         self.assertEqual(port.writes[-1], b"G0Z17.0000\n")
@@ -601,12 +605,30 @@ class ProjectCycleTests(unittest.TestCase):
         port.receive += b"ok\n"
         runner.tick(self.cnc)
         self.assertFalse(runner.status()["tool_returned"])
-        port.receive += b"<Idle|MPos:2,3,22|WCO:0,0,5>\n"
+        port.receive += b"<Idle|MPos:-1,-1,22|WCO:0,0,5>\n"
         runner.tick(self.cnc)
         self.cnc.project_cycle.tick(self.cnc)
         self.assertTrue(runner.status()["tool_returned"])
         self.assertEqual(self.cnc.project_cycle.status()["phase"], "completed")
-        self.assertEqual(self.cnc.project_datum["toolChange"]["position"], [2, 3, 17])
+        self.assertEqual(self.cnc.project_datum["toolChange"]["position"], [-1, -1, 17])
+
+        # Continue from the finished V-bit job without injecting a grid or a datum.
+        grid_id = self.cnc.status()["project_grid"]["id"]
+        self.assertEqual(grid_id, self.cnc.surface.map_id)
+        park_id = self.cnc.project_datum["toolChange"]["id"]
+        port.writes.clear()
+        self.run_cycle(self.request("drilling", tool_change_id=park_id, distance=10))
+        self.wait_phase("tool_lowering")
+        sent = self.cnc.project_cycle.lowering["sent"]
+        with patch("time.monotonic", return_value=sent + 2.5):
+            self.cnc._accept_status("<Idle|MPos:-1,-1,12|WCO:0,0,5>")
+            self.cnc.project_cycle.tick(self.cnc)
+        self.wait_phase("probing")
+        self.complete_probe()
+        self.cnc.project_cycle.tick(self.cnc)
+        self.assertEqual(sum(b"G38." in row for row in port.writes), 1)
+        self.assertEqual(self.cnc.surface.status()["sourceMapId"], grid_id)
+        self.assertEqual(self.cnc.project_cycle.status()["phase"], "cutting")
 
     def test_stage_start_lowers_then_probes_and_sd_waits_for_machining(self):
         setup = self.store.update_workspace({
@@ -614,16 +636,18 @@ class ProjectCycleTests(unittest.TestCase):
             "changes": {"packageId": self.fixture.package["id"]},
         })
         workspace = self.store.update_workspace({"revision": setup["revision"], "changes": {"stage": "drilling"}})
-        self.cnc.project_datum.update(setupId=workspace["setupId"], referenceXY=[2, 3],
-                                     toolChange={"id": "park", "position": [2, 3, 17],
+        self.cnc.project_datum.update(setupId=workspace["setupId"])
+        self.measure_base(setupId=workspace["setupId"])
+        self.cnc.project_datum.update(referenceXY=[-1, -1],
+                                     toolChange={"id": "park", "position": [-1, -1, 17],
                                                  "offset": [0, 0, 5], "dropMm": 10})
         self.cnc.transport = "wifi"
-        self.cnc._accept_status("<Idle|MPos:2,3,22|WCO:0,0,5>")
+        self.cnc._accept_status("<Idle|MPos:-1,-1,22|WCO:0,0,5>")
         request = self.request("drilling", setupId=workspace["setupId"], delivery="sd", distance=10,
                                tool_change_id="park", workspace_revision=workspace["revision"],
                                command_revision=self.cnc.command_revision)
         with self.assertRaisesRegex(ValueError, "potwierdź prześwit"):
-            self.store.execute(self.request("drilling", setupId=workspace["setupId"]))
+            self.run_cycle(self.request("drilling", setupId=workspace["setupId"]))
         with self.assertRaisesRegex(ValueError, "Projekt lub etap"):
             self.store.panel_request("execute", {**request, "stage": "outline"})
         self.cnc._line.reset_mock()
@@ -634,15 +658,15 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertFalse(self.cnc.surface.active())
         sent = self.cnc.project_cycle.lowering["sent"]
         with patch("time.monotonic", return_value=sent + .5):
-            self.cnc._accept_status("<Jog|MPos:2,3,18|WCO:0,0,5>")
+            self.cnc._accept_status("<Jog|MPos:-1,-1,18|WCO:0,0,5>")
             self.cnc.project_cycle.tick(self.cnc)
         self.assertTrue(self.cnc.project_cycle.active())
         with patch("time.monotonic", return_value=sent + 2.5):
-            self.cnc._accept_status("<Idle|MPos:2,3,12|WCO:0,0,5>")
+            self.cnc._accept_status("<Idle|MPos:-1,-1,12|WCO:0,0,5>")
             self.cnc.project_cycle.tick(self.cnc)
         self.assertEqual(self.cnc.project_cycle.status()["phase"], "probing")
-        self.assertEqual(self.cnc.surface.attempt["start"], [2, 3, 7])
-        self.assertEqual(self.cnc.surface.reference_xy, [2, 3])
+        self.assertEqual(self.cnc.surface.attempt["start"], [-1, -1, 7])
+        self.assertEqual(self.cnc.surface.reference_xy, [-1, -1])
         self.assertFalse(self.cnc.jobs.active())
         self.complete_probe()
         self.cnc.project_cycle.tick(self.cnc)
@@ -656,10 +680,11 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertFalse(any(b"SD/Run" in written for written in self.cnc.port.writes))
 
     def test_stop_cancels_the_tool_change_jog_without_resetting_coordinates(self):
+        self.measure_base()
         datum = self.cnc.project_datum
-        datum["toolChange"] = {"id": "park", "position": [0, 0, 17], "offset": [0, 0, 5], "dropMm": 10}
-        self.cnc._accept_status("<Idle|MPos:0,0,22|WCO:0,0,5>")
-        self.store.execute(self.request("drilling", tool_change_id="park", distance=10))
+        datum["toolChange"] = {"id": "park", "position": [-1, -1, 17], "offset": [0, 0, 5], "dropMm": 10}
+        self.cnc._accept_status("<Idle|MPos:-1,-1,22|WCO:0,0,5>")
+        self.run_cycle(self.request("drilling", tool_change_id="park", distance=10))
         self.wait_phase("tool_lowering")
         sent = self.cnc.project_cycle.lowering["sent"]
         self.cnc.panel_action("job_stop", {})
@@ -697,16 +722,17 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertEqual(runner.state, "failed")
 
     def test_tool_change_keeps_reference_xy_after_moving_only_z(self):
-        self.cnc.project_datum["referenceXY"] = [2, 3]
-        with self.assertRaisesRegex(ValueError, "punkt wymiany"):
-            self.store.execute(self.request("drilling"))
-        self.cnc._accept_status('<Idle|MPos:2,3,8|WCO:0,0,5>')
-        self.store.execute(self.request("drilling", distance=4))
+        self.measure_base()
+        self.cnc._accept_status('<Idle|MPos:0,0,6|WCO:0,0,5>')
+        with self.assertRaisesRegex(ValueError, "odniesienia"):
+            self.run_cycle(self.request("drilling"))
+        self.cnc._accept_status('<Idle|MPos:-1,-1,8|WCO:0,0,5>')
+        self.run_cycle(self.request("drilling", distance=4))
         self.wait_phase("probing")
-        self.assertEqual(self.cnc.surface.reference_xy, [2, 3])
+        self.assertEqual(self.cnc.surface.reference_xy, [-1, -1])
         self.complete_probe()
         self.cnc.project_cycle.tick(self.cnc)
-        self.assertEqual(self.cnc.jobs.execution["tool_return"]["position"][:2], [2, 3])
+        self.assertEqual(self.cnc.jobs.execution["tool_return"]["position"][:2], [-1, -1])
 
     def test_marked_pass_parks_at_zero_and_requires_explicit_start(self):
         from monitor.isolation_recovery import checkpoint_execution
@@ -730,7 +756,7 @@ class ProjectCycleTests(unittest.TestCase):
             return program
 
         self.fixture.cam.program = two_passes
-        self.store.execute(self.request())
+        self.run_cycle(self.request())
         self.wait_phase("probing")
         self.complete_probe()
         self.cnc.project_cycle.tick(self.cnc)
@@ -774,7 +800,7 @@ class ProjectCycleTests(unittest.TestCase):
             return program
 
         self.fixture.cam.program = two_tracks
-        self.store.execute(self.request())
+        self.run_cycle(self.request())
         self.wait_phase("probing")
         self.complete_probe()
         self.cnc.project_cycle.tick(self.cnc)
@@ -827,30 +853,30 @@ class ProjectCycleTests(unittest.TestCase):
         self.cnc.project_cycle.tick(self.cnc)
         self.assertTrue(self.store.state(self.store.read(self.run["id"]))["stageStates"]["isolation"]["done"])
 
-    def test_automatic_tcp_resume_requires_opt_in_a_verified_boundary(self):
+    def test_reconnect_never_starts_a_stream_even_with_legacy_auto_resume(self):
         self.cnc.transport = "wifi"
         saved_settings = self.cnc.action("probe_settings_save", {
             **self.cnc.probe_settings.status(), "tcp_auto_resume": True,
         })
-        self.store.execute(self.request(probe_settings_revision=saved_settings["revision"]))
+        self.run_cycle(self.request(probe_settings_revision=saved_settings["revision"]))
         self.wait_phase("probing")
         self.complete_probe()
         self.cnc.project_cycle.tick(self.cnc)
         self.cnc.jobs.checkpoint_idle = True
         self.cnc.jobs.abort(self.cnc, "TCP lost", failure="tcp")
-        self.assertTrue(self.cnc.status()["project_recovery"]["autoPending"])
+        self.assertFalse(self.cnc.status()["project_recovery"]["autoPending"])
 
         def reconnect(transport):
             self.cnc.transport = transport
             self.cnc.port = Port()
-            self.cnc._accept_status("<Idle|MPos:10,10,8|WCO:0,0,5>")
+            self.cnc._accept_status("<Idle|MPos:21.75,21.75,6|WCO:0,0,5>")
 
         self.cnc.tcp_retry_at = time.monotonic()-1
         with patch.object(self.cnc, "connect", side_effect=reconnect) as connect:
             self.cnc.tick_tcp_retry()
         connect.assert_called_once_with("wifi")
-        self.assertEqual(self.cnc.tcp_events["resumes"], 1)
-        self.assertEqual(self.cnc.jobs.state, "running")
+        self.assertEqual(self.cnc.tcp_events["resumes"], 0)
+        self.assertFalse(self.cnc.jobs.active())
         self.assertEqual(self.cnc.port.writes, [])
 
     def wifi_program(self, stage, *, transport="wifi"):
@@ -861,9 +887,11 @@ class ProjectCycleTests(unittest.TestCase):
                 "G0 Z3\nG0 X1 Y1\nG1 Z-0.08 F5\nG1 X3 Y1 F60\nG0 Z3\nM5")
             return program
         self.fixture.cam.program = extra_unit
+        if stage != "isolation":
+            self.measure_base()
         self.cnc.transport = transport
         self.cnc.probe_tested = False
-        self.store.execute(self.request(stage))
+        self.run_cycle(self.request(stage))
         self.wait_phase("probing")
         self.complete_probe()
         self.cnc.project_cycle.tick(self.cnc)
@@ -942,7 +970,7 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertIn("USB", recovery["reason"])
         self.assertFalse(recovery["autoPending"])
 
-    def test_drill_remeasurement_keeps_completed_holes_and_requires_separate_resume(self):
+    def test_drill_recovery_cannot_bypass_isolation_grid(self):
         self.wifi_program("drilling")
         self.confirm_unit(1)
         old = self.cnc.journal.restore()
@@ -952,20 +980,12 @@ class ProjectCycleTests(unittest.TestCase):
         self.cnc._accept_status("<Idle|MPos:0,0,6|WCO:0,0,4>")
         ready = self.cnc.status()["project_recovery"]
         self.assertIsNotNone(ready["reason"])
-        self.assertIsNone(ready["remapReason"])
+        self.assertIn("Ścieżki", ready["remapReason"])
         options = {"confirmed": True, "reference_verified": True, "recovery_id": ready["id"]}
-        self.cnc.action("project_recovery_measure", options)
-        self.assertTrue(self.cnc.journal.restore()["needs_z"])
-        self.complete_probe()
-        self.cnc.project_cycle.tick(self.cnc)
+        with self.assertRaisesRegex(ValueError, "Ścieżki"):
+            self.cnc.action("project_recovery_measure", options)
+        self.assertEqual(self.cnc.journal.restore()["map_id"], old["map_id"])
         self.assertFalse(self.cnc.jobs.active())
-        ready = self.cnc.status()["project_recovery"]
-        self.assertIsNone(ready["reason"])
-        self.assertEqual(ready["track"], 2)
-        self.assertNotEqual(self.cnc.journal.restore()["map_id"], old["map_id"])
-        self.cnc.action("project_recover", {**options, "recovery_id":ready["id"]})
-        self.assertEqual(self.cnc.jobs.checkpoint, 1)
-        self.assertEqual(self.cnc.project_cycle.record["stage"], "drilling")
 
     def test_idle_below_retract_height_never_advances_checkpoint(self):
         self.wifi_program("isolation")
@@ -1004,11 +1024,13 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertEqual(result["completed"], [0])
 
     def test_drilling_runs_only_one_diameter_and_requires_another_explicit_start(self):
+        self.measure_base()
         self.cnc.transport = "usb"
-        self.store.execute(self.request('drilling'));self.wait_phase('probing')
+        self.run_cycle(self.request('drilling'));self.wait_phase('probing')
         self.assertIs(self.cnc.last_probe,self.cnc.surface)
         self.assertTrue(self.cnc.surface.mechanical)
-        self.assertEqual(len(self.cnc.surface.points),4)
+        self.assertEqual(self.cnc.surface.status()["sourceMapId"], self.cnc.project_grid["id"])
+        self.assertEqual(len(self.cnc.surface.samples), 0)
         self.complete_probe();self.cnc.project_cycle.tick(self.cnc)
         self.assertTrue(self.cnc.jobs.active())
         self.assertEqual(self.cnc.journal.restore()["transport"], "usb")
@@ -1020,9 +1042,19 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertEqual(state['stageStates']['drilling']['index'],1)
         self.assertFalse(state['stageStates']['drilling']['done'])
         self.assertFalse(self.cnc.project_cycle.active())
+        self.cnc._accept_status("<Idle|MPos:-1,-1,6|WCO:0,0,5>")
+        previous = self.cnc.surface.map_id
+        self.cnc.port.writes.clear()
+        self.run_cycle(self.request("drilling"))
+        self.wait_phase("probing")
+        self.assertEqual(self.cnc.surface.samples, [])
+        self.assertNotEqual(self.cnc.surface.map_id, previous)
+        self.complete_probe()
+        self.assertEqual(sum(b"G38." in row for row in self.cnc.port.writes), 1)
+        self.assertEqual(self.cnc.surface.samples, self.cnc.project_grid["samples"])
 
     def test_measure_only_without_thickness_or_cam_never_starts_job(self):
-        self.store.execute(self.request(),True);self.wait_phase('probing')
+        self.run_cycle(self.request(),True);self.wait_phase('probing')
         self.assertEqual(self.fixture.cam.items,{})
         self.assertIsNone(self.store.read(self.run['id'])['thicknessMm'])
         self.complete_probe();self.cnc.project_cycle.tick(self.cnc)
@@ -1030,24 +1062,98 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertFalse(self.cnc.jobs.active());self.assertIsNone(self.cnc.surface.job_id)
         self.assertFalse(any(b'M3' in command for command in self.cnc.port.writes))
 
-    def test_outline_uses_four_frame_corners_then_starts_mapped_cut(self):
-        self.store.execute(self.request('outline'));self.wait_phase('probing')
+    def test_outline_reuses_isolation_grid_and_measures_one_reference(self):
+        self.measure_base()
+        self.run_cycle(self.request('outline'));self.wait_phase('probing')
         self.assertTrue(self.cnc.surface.mechanical)
         self.assertFalse(self.cnc.surface.perimeter)
-        self.assertEqual(len(self.cnc.surface.points),4)
+        self.assertEqual(self.cnc.surface.status()["sourceMapId"], self.cnc.project_grid["id"])
+        self.assertEqual(len(self.cnc.surface.samples), 0)
         self.complete_probe();self.cnc.project_cycle.tick(self.cnc)
         self.assertEqual(self.cnc.project_cycle.record['phase'],'cutting')
         self.assertTrue(self.cnc.jobs.status()['compensated'])
         self.assertNotIn("tool_return", self.cnc.jobs.execution)
 
-    def test_outline_can_include_edge_midpoints(self):
-        self.store.execute({**self.request('outline'), 'edgeMidpoints': True})
-        self.wait_phase('probing')
-        self.assertTrue(self.cnc.surface.perimeter)
-        self.assertEqual(len(self.cnc.surface.points),8)
-        self.complete_probe();self.cnc.project_cycle.tick(self.cnc)
-        self.assertEqual(self.cnc.project_cycle.record['phase'],'cutting')
-        self.assertTrue(self.cnc.jobs.status()['compensated'])
+    def test_each_tool_gets_one_real_touch_and_identical_relative_heights(self):
+        for kind, delivery in (("drilling", "stream"), ("outline", "sd")):
+            with self.subTest(stage=kind):
+                self.setUp()
+                self.cnc.transport = "wifi"
+                self.measure_base(slope=.004)
+                grid = self.cnc.project_grid
+                self.assertGreater(grid["samples"][-1]["z"], .08)
+                self.run_cycle(self.request(kind, delivery=delivery, distance=4))
+                self.wait_phase("probing")
+                self.receive("[PRB:-1,-1,4.5:1]\nok\n<Idle|MPos:-1,-1,4.498|Pn:P>\n")
+                self.receive("ok\nok\n<Idle|MPos:-1,-1,5.5|WCO:0,0,4.5>\n")
+                self.assertEqual(self.cnc.surface.state, "completed")
+                self.assertEqual(self.cnc.surface.offset, [0, 0, 4.5])
+                self.assertEqual(self.cnc.surface.samples, grid["samples"])
+                self.assertIsNot(self.cnc.surface.samples[0], grid["samples"][0])
+                self.assertNotEqual(self.cnc.surface.map_id, grid["id"])
+                self.assertEqual(sum(b"G38." in row for row in self.cnc.port.writes), 1)
+                self.assertFalse(any(b"X" in row or b"Y" in row for row in self.cnc.port.writes))
+                self.cnc.project_cycle.tick(self.cnc)
+                if delivery == "sd":
+                    self.assertEqual(self.cnc.sd.data["passes"][-1]["end"], [-1, -1, 17])
+                    self.assertAlmostEqual(self.cnc.sd.data["park"][2], 2.004)
+                else:
+                    self.assertTrue(self.cnc.jobs.status()["compensated"])
+                    self.assertEqual(self.cnc.jobs.execution["tool_return"]["position"], [-1, -1, 17])
+
+    def test_alarm_or_datum_loss_after_touch_prevents_cut(self):
+        for report in ("<Alarm|MPos:-1,-1,8|WCO:0,0,5>", "<Idle|MPos:-1,-1,8|WCO:1,0,5>"):
+            with self.subTest(report=report):
+                self.setUp()
+                self.measure_base()
+                self.run_cycle(self.request("drilling"))
+                self.wait_phase("probing")
+                self.complete_probe()
+                self.cnc._accept_status(report)
+                self.cnc._accept_status("<Idle|MPos:-1,-1,8|WCO:0,0,5>")
+                self.cnc.project_cycle.tick(self.cnc)
+                self.assertIsNone(self.cnc.status()["project_grid"])
+                self.assertFalse(self.cnc.jobs.active())
+                self.assertEqual(self.cnc.project_cycle.record["phase"], "failed")
+
+    def test_mechanical_stages_cannot_remap_or_bypass_missing_grid(self):
+        for kind in ("drilling", "outline"):
+            with self.assertRaisesRegex(ValueError, "Ścieżki"):
+                self.run_cycle(self.request(kind), True)
+            with self.assertRaisesRegex(ValueError, "Ścieżki"):
+                self.run_cycle(self.request(kind))
+        self.measure_base()
+        for kind in ("drilling", "outline"):
+            for extra in (dict(edgeMidpoints=True), dict(baseMapId="stale"), dict(thicknessMm=1.2)):
+                with self.assertRaisesRegex(ValueError, "Ścieżki"):
+                    self.run_cycle(self.request(kind, **extra))
+        self.assertFalse(self.cnc.port.writes)
+
+    def test_outside_grid_or_wrong_stage_never_moves_axes(self):
+        self.measure_base()
+        self.store.workspace.update(setupId=self.run["id"], stage="drilling")
+        with self.assertRaisesRegex(ValueError, "etap"):
+            self.store.panel_request("measure", self.request(forProject=True))
+        self.cnc.project_grid["area"]["X"][1] = 9
+        self.run_cycle(self.request("drilling"))
+        self.wait_phase("failed")
+        self.assertIn("poza mapę", self.cnc.project_cycle.status()["error"])
+        self.assertFalse(self.cnc.port.writes)
+        for action in ("probe_start", "surface_start"):
+            with self.assertRaisesRegex(ValueError, "częścią"):
+                self.cnc.action(action, {"confirmed": True})
+        self.assertFalse(self.cnc.port.writes)
+
+    def test_session_change_invalidates_grid_but_changing_stage_does_not(self):
+        self.measure_base()
+        workspace = self.store.workspace
+        workspace.update(setupId=self.run["id"], packageId=self.run["packageId"],
+                         columns=3, rows=3, thicknessMm=1.6)
+        for patch in ({"stage": "drilling"}, {"stage": "outline"}, {"stage": "isolation"}):
+            workspace = self.store.update_workspace({"revision":workspace["revision"], "changes":patch})
+            self.assertIsNotNone(self.cnc.status()["project_grid"])
+        self.store.update_workspace({"revision":workspace["revision"], "changes":{"columns": 5}})
+        self.assertIsNone(self.cnc.status()["project_grid"])
 
     def test_failed_cam_is_not_retried_or_allowed_to_probe(self):
         start=self.fixture.cam.start
@@ -1055,7 +1161,7 @@ class ProjectCycleTests(unittest.TestCase):
             item=start(*args);self.fixture.cam.items[item['id']].update(state='failed',error='Invalid geometry')
             return item
         self.fixture.cam.start=fail
-        self.store.execute(self.request())
+        self.run_cycle(self.request())
         for _ in range(100):
             if not self.cnc.project_cycle.active():break
             time.sleep(.01)
@@ -1064,16 +1170,16 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertFalse(self.cnc.last_probe.active());self.assertEqual(self.cnc.port.writes,[])
 
     def test_ten_mm_reference_miss_keeps_connection_datum_and_can_restart(self):
-        self.cnc._accept_status('<Idle|MPos:0,0,7.182|WCO:0,0,5>')
+        self.cnc._accept_status('<Idle|MPos:-1,-1,7.182|WCO:0,0,5>')
         request=self.request();request.pop('distance')
-        self.store.execute(request);self.wait_phase('probing')
+        self.run_cycle(request);self.wait_phase('probing')
         self.assertEqual(self.cnc.surface.command,'G90G38.3Z-7.8180F20')
         self.assertAlmostEqual(self.cnc.surface.status()['attempt']['distanceMm'],10)
         datum=copy.deepcopy(self.cnc.project_datum)
-        self.receive('[PRB:0,0,-2.818:0]\nok\n')
+        self.receive('[PRB:-1,-1,-2.818:0]\nok\n')
         self.assertEqual(self.cnc.surface.state,'no_contact_wait')
         self.assertTrue(self.cnc.surface.active())
-        self.receive('<Idle|MPos:0,0,-2.818|WCO:0,0,5>\n')
+        self.receive('<Idle|MPos:-1,-1,-2.818|WCO:0,0,5>\n')
         self.cnc.project_cycle.tick(self.cnc)
         self.assertEqual(self.cnc.project_cycle.record['phase'],'failed')
         self.assertIn('PROBE_NO_CONTACT',self.cnc.surface.error)
@@ -1082,45 +1188,114 @@ class ProjectCycleTests(unittest.TestCase):
         self.assertTrue(self.cnc.status()['probe_tested'])
         self.assertFalse(any(b'\x18' in c or b'M3' in c or b'G10' in c for c in self.cnc.port.writes))
         # The operator corrects position. A new explicit start can reuse CAM/XY.
-        self.cnc._accept_status('<Idle|MPos:0,0,6|WCO:0,0,5>')
-        self.store.execute(self.request(distance=10));self.wait_phase('probing')
+        self.cnc._accept_status('<Idle|MPos:-1,-1,6|WCO:0,0,5>')
+        self.run_cycle(self.request(distance=10));self.wait_phase('probing')
         self.complete_probe();self.cnc.project_cycle.tick(self.cnc)
         self.assertEqual(self.cnc.project_cycle.record['phase'],'cutting')
         self.assertEqual(len(self.fixture.cam.items),1)
 
+    def test_lift_follows_actual_contact_without_stacking_offsets_or_a_blind_descent(self):
+        self.cnc.panel_action("probe_settings_save", {
+            "revision":self.cnc.probe_settings.status()["revision"],
+            "map_clearance_mm":1, "map_travel_mm_min":150,
+            "z_feed_mm_min":25, "max_descent_mm":1,
+        })
+        self.store.execute(self.request(forProject=True), True)
+        self.wait_phase("probing")
+        self.receive("[PRB:-1,-1,5:1]\nok\n<Idle|MPos:-1,-1,4.998|Pn:P>\n")
+        self.receive("ok\nok\n<Idle|MPos:-1,-1,6|WCO:0,0,5>\n")
+        scan = self.cnc.surface
+        def moves():
+            return [row for row in self.cnc.port.writes if row.startswith(b"G")]
+        last = 0.
+        for point, dz in zip(scan.points, [.12,.23,-.15,-.33,-.55,-.32,-.1,.05,.1]):
+            x, y = point["x"], point["y"]
+            self.assertEqual(moves()[-2], f"G90G1Z{last+1:.4f}F150\n".encode())
+            self.assertEqual(moves()[-1], f"G1X{x:.4f}Y{y:.4f}F150\n".encode())
+            self.receive(f"ok\n<Idle|MPos:{x},{y},{6+last}|WCO:0,0,5>\n")
+            self.assertEqual(moves()[-1], f"G90G38.3Z{last-.4:.4f}F25\n".encode())
+            self.assertLessEqual(scan.attempt["distanceMm"], 1.4+1e-9)
+            z = 5+dz
+            self.receive(f"[PRB:{x},{y},{z}:1]\nok\n<Idle|MPos:{x},{y},{z-.002}|Pn:P>\n")
+            self.receive(f"ok\n<Idle|MPos:{x},{y},{6+dz}|WCO:0,0,5>\n")
+            last = dz
+        self.assertTrue(scan.valid)
+        self.assertEqual(sum(b"G38.3" in row for row in self.cnc.port.writes),10)
+        self.assertFalse(any(row.startswith((b"G0Z", b"G1Z")) for row in self.cnc.port.writes))
+
+    def test_grid_travel_limits_and_unexpected_contact_stop_before_next_probe(self):
+        for gap, target in ((.5, -.4), (1.2, -.2)):
+            with self.subTest(gap=gap):
+                self.setUp()
+                self.cnc.panel_action("probe_settings_save", {
+                    "revision":self.cnc.probe_settings.status()["revision"], "map_clearance_mm":gap,
+                })
+                self.store.execute(self.request(forProject=True), True)
+                self.wait_phase("probing")
+                self.receive("[PRB:-1,-1,5:1]\nok\n<Idle|MPos:-1,-1,4.998|Pn:P>\n")
+                self.receive(f"ok\nok\n<Idle|MPos:-1,-1,{5+gap}|WCO:0,0,5>\n")
+                self.receive(f"ok\n<Idle|MPos:-1.75,-1.75,{5+gap}|WCO:0,0,5>\n")
+                self.assertAlmostEqual(self.cnc.surface.attempt["targetZ"], target)
+                self.assertLessEqual(self.cnc.surface.attempt["distanceMm"], 1.4+1e-9)
+                self.receive("[PRB:-1.75,-1.75,5:1]\nok\n<Idle|MPos:-1.75,-1.75,4.998|Pn:P>\n")
+                self.receive(f"ok\n<Idle|MPos:-1.75,-1.75,{5+gap}|WCO:0,0,5>\n")
+                port = self.cnc.port
+                self.receive(f"ok\n<Run|MPos:0,-1.75,{5+gap}|WCO:0,0,5|Pn:P>\n")
+                self.assertFalse(self.cnc.surface.valid)
+                self.assertIsNone(self.cnc.project_grid)
+                self.assertEqual(sum(b"G38.3" in row for row in port.writes), 2)
+                self.assertFalse(self.cnc.surface.active())
+                self.assertFalse(self.cnc.jobs.active())
+
     def test_grid_miss_is_recoverable_but_each_grid_descent_stays_bounded(self):
-        self.store.execute(self.request(distance=10));self.wait_phase('probing')
-        self.receive('[PRB:0,0,5:1]\nok\n<Idle|MPos:0,0,4.998|Pn:P>\n')
-        self.receive('ok\nok\n<Idle|MPos:0,0,8|WCO:0,0,5>\n')
-        self.receive('ok\n<Idle|MPos:0,0,8|WCO:0,0,5>\n')
-        self.receive('ok\n<Idle|MPos:0,0,6|WCO:0,0,5>\n')
+        self.run_cycle(self.request(distance=10));self.wait_phase('probing')
+        self.receive('[PRB:-1,-1,5:1]\nok\n<Idle|MPos:-1,-1,4.998|Pn:P>\n')
+        self.receive('ok\nok\n<Idle|MPos:-1,-1,6|WCO:0,0,5>\n')
+        self.receive('ok\n<Idle|MPos:-1.75,-1.75,6|WCO:0,0,5>\n')
         attempt=self.cnc.surface.status()['attempt']
         self.assertEqual(attempt['phase'],'grid');self.assertEqual(attempt['point'],1)
         self.assertLessEqual(attempt['distanceMm'],1.4+1e-9)
         self.assertIn(b'G90G38.3Z-0.4000F20\n',self.cnc.port.writes)
-        self.receive('[PRB:0,0,4.6:0]\nok\n<Idle|MPos:0,0,4.6|WCO:0,0,5>\n')
+        self.receive('[PRB:-1.75,-1.75,4.6:0]\nok\n<Idle|MPos:-1.75,-1.75,4.6|WCO:0,0,5>\n')
         self.cnc.project_cycle.tick(self.cnc)
         self.assertEqual(self.cnc.project_cycle.record['phase'],'failed')
         self.assertFalse(self.cnc.port.closed);self.assertIsNotNone(self.cnc.project_datum)
         self.assertFalse(self.cnc.jobs.active());self.assertFalse(self.cnc.surface.valid)
 
     def test_unconfirmed_miss_position_still_aborts_instead_of_recovering(self):
-        self.store.execute(self.request(distance=10));self.wait_phase('probing')
+        self.run_cycle(self.request(distance=10));self.wait_phase('probing')
         port=self.cnc.port
-        self.receive('[PRB:0,0,-4:0]\nok\n<Idle|MPos:1,0,-4|WCO:0,0,5>\n')
+        self.receive('[PRB:-1,-1,-4:0]\nok\n<Idle|MPos:1,0,-4|WCO:0,0,5>\n')
         self.assertTrue(port.closed)
         self.assertIsNone(self.cnc.project_datum)
         self.assertFalse(self.cnc.jobs.active())
 
     def test_changed_datum_after_probe_prevents_start(self):
-        self.store.execute(self.request());self.wait_phase('probing')
+        self.run_cycle(self.request());self.wait_phase('probing')
         self.complete_probe();self.cnc.project_datum=None
         self.cnc.project_cycle.tick(self.cnc)
         self.assertFalse(self.cnc.jobs.active())
         self.assertEqual(self.cnc.project_cycle.record['phase'],'failed')
 
+    def test_interrupt_confirmation_is_bound_to_the_board_and_active_cycle(self):
+        self.run_cycle(self.request())
+        self.wait_phase("probing")
+        cycle = self.cnc.project_cycle.status()
+        confirmed = dict(confirmed=True, cycle_id=cycle["id"], setup_id=cycle["setupId"])
+        writes = list(self.cnc.port.writes)
+        for patch in (dict(confirmed=False), dict(cycle_id="previous"), dict(setup_id="other")):
+            with self.assertRaisesRegex(ValueError, "Etap zmienił"):
+                self.cnc.panel_action("project_interrupt", {**confirmed, **patch})
+            self.assertTrue(self.cnc.project_cycle.active())
+            self.assertEqual(self.cnc.port.writes, writes)
+        self.cnc.panel_action("project_interrupt", confirmed)
+        self.assertEqual(self.cnc.project_cycle.status()["phase"], "stopped")
+        self.assertFalse(self.cnc.jobs.active())
+        with self.assertRaisesRegex(ValueError, "Etap zmienił"):
+            self.cnc.panel_action("project_interrupt", confirmed)
+
     def test_stop_after_probe_cannot_transition_to_cut(self):
-        self.store.execute(self.request());self.wait_phase('probing')
+        self.run_cycle(self.request());self.wait_phase('probing')
         with self.assertRaises(ValueError):self.cnc.action('zero_xy',{})
         self.complete_probe()
         self.cnc.panel_action('project_cycle_stop', {})
@@ -1129,7 +1304,7 @@ class ProjectCycleTests(unittest.TestCase):
 
     def test_stop_before_cam_finishes_and_profile_change_are_rejected(self):
         self.fixture.cam.current='another-computation'
-        self.store.execute(self.request())
+        self.run_cycle(self.request())
         self.cnc.action('project_cycle_stop',{})
         self.fixture.cam.current=None;time.sleep(.25)
         self.assertFalse(self.cnc.project_cycle.active());self.assertEqual(self.cnc.project_cycle.record['phase'],'stopped')
@@ -1137,9 +1312,9 @@ class ProjectCycleTests(unittest.TestCase):
 
     def test_bad_confirmation_and_changed_xy_are_rejected_before_any_commands(self):
         for extra in ({'confirmed':False},{'fixed_probe':False},{'position':[1,0,1]}):
-            with self.assertRaises(ValueError):self.store.execute(self.request(**extra))
+            with self.assertRaises(ValueError):self.run_cycle(self.request(**extra))
         self.cnc.project_datum=None
-        with self.assertRaises(ValueError):self.store.execute(self.request())
+        with self.assertRaises(ValueError):self.run_cycle(self.request())
         self.assertEqual(self.cnc.port.writes,[])
 
     def test_trim_review_stops_before_probe_and_requires_exact_result_acceptance(self):
@@ -1150,7 +1325,7 @@ class ProjectCycleTests(unittest.TestCase):
                 'id':'review-fixture','requiresAcceptance':True,'removedAreaMm2':.12}
             return item
         self.fixture.cam.start=with_review
-        self.store.execute(self.request());self.wait_phase('review')
+        self.run_cycle(self.request());self.wait_phase('review')
         self.assertFalse(self.cnc.project_cycle.active())
         self.assertEqual(self.cnc.port.writes,[])
         self.assertIsNone(self.cnc.jobs.job_id)
@@ -1160,11 +1335,11 @@ class ProjectCycleTests(unittest.TestCase):
                 'confirmedReference':True},self.cnc)
         for accepted in (None,True,{'camId':item['id'],'reviewId':'old'},
                          {'camId':'b'*64,'reviewId':'review-fixture'}):
-            self.store.execute(self.request(acceptedPadTrim=accepted));self.wait_phase('review')
+            self.run_cycle(self.request(acceptedPadTrim=accepted));self.wait_phase('review')
             with self.assertRaisesRegex(ValueError,'zaakceptuj'):
                 self.store.load({**self.request(acceptedPadTrim=accepted),'confirmedTool':True})
         accepted={'camId':item['id'],'reviewId':'review-fixture'}
-        self.store.execute(self.request(acceptedPadTrim=accepted));self.wait_phase('probing')
+        self.run_cycle(self.request(acceptedPadTrim=accepted));self.wait_phase('probing')
         self.assertEqual(self.cnc.jobs.program['pcb_flow']['padTrimAcceptedId'],'review-fixture')
         self.complete_probe();self.cnc.project_cycle.tick(self.cnc)
         self.assertEqual(self.cnc.project_cycle.record['phase'],'cutting')
@@ -1178,11 +1353,11 @@ class ProjectCycleTests(unittest.TestCase):
                 'removedAreaMm2':.12}
             return item
         self.fixture.cam.start=with_review
-        self.store.execute(self.request(isolationPasses=2, isolationOverlapPercent=50))
+        self.run_cycle(self.request(isolationPasses=2, isolationOverlapPercent=50))
         self.wait_phase('review')
         first=next(iter(self.fixture.cam.items.values()))
         accepted={'camId':first['id'],'reviewId':'same-fixture-review'}
-        self.store.execute(self.request(isolationPasses=2, isolationOverlapPercent=75,
+        self.run_cycle(self.request(isolationPasses=2, isolationOverlapPercent=75,
                                        acceptedPadTrim=accepted))
         self.wait_phase('review')
         self.assertEqual(len(self.fixture.cam.items),2)

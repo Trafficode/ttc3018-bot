@@ -11,58 +11,65 @@ does not use a slot in the imported collection.
 
 Each stage is independent. A missing profile, absent THT holes or failed isolation
 does not block preparing another stage. Profiles are created in Profiles before
-starting the job; the Project view only selects a profile when several exist.
-The main **Wykonaj etap** action captures one operator confirmation for one tool.
-The server then prepares/validates CAM, probes Z and starts that tool's machining.
-Preparation allows CNC disconnected or connected with a fresh Idle report. It never opens USB, disconnects, moves axes or changes zero.
+starting the job. Assign saved tools on the project dashboard.
+**Przygotuj SD** confirms CAM and probing for one mounted tool over Wi-Fi.
+Machining needs a second confirmation with **Start z SD** after parking.
+Offline CAM preparation allows CNC disconnected or connected with a fresh Idle report. It never opens USB, disconnects, moves axes or changes zero.
 Measured thickness remains editable with a freshly reported idle CNC connection.
 Editing is locked during jobs/probes, preparation, pending commands or unknown
 controller state. Entering a changed thickness clears the draft setup; the panel
 prepares replacement stages while Idle. It never
 disconnects the controller or changes a loaded machine program automatically.
 
-The compact Project view shows the source layout and planned probe points as soon
-as a package is selected, independent of CAM, thickness and a loaded NC job.
-The material/XY toolbar, stage selector, preview and action panel fit a typical
-landscape workstation. Mount the displayed tool, connect at the station, verify
-the probe contact/release and press **Wykonaj etap**.
-The existing confirmation dialog remains mandatory. Isolation offers 3–11 points
-per axis (default 5×5, including rectangular grids). Drilling and outline
-each touch the reference and measure four corners of the intact copper frame.
-The frame is 1 mm outside the finished board, or the end-mill radius plus
-0.25 mm if that is greater. Outline can also measure the four edge midpoints.
-The first production reference touch selects the tool-change X/Y point for the
-live setup. Choose accessible, intact copper outside the cutting paths and
-confirm clearance above the clamps before the first start. After isolation and
-each drill diameter, the sender waits for Idle with the spindle off, lifts Z
-to the configured travel height above the highest sampled point, verifies Z
-and returns to the saved X/Y. The stage stays active until arrival is confirmed.
-Stop or a cut failure never initiates a return. A fault during the return stops
-the stage without automatic recovery or replay.
+**Przygotuj PCB** shows the board, milling side, origin, dimensions and selected
+tool with an estimated time. Select a measured thickness or enter a custom
+value with **Inna grubość**. Select the isolation grid from **Gęstość siatki Z**.
+The magnifier on the drawing shows the probe plan. A warning opens the
+corresponding check directly. Use **Sprawdź zwężenie padów** to review any
+highlighted copper reduction. The back arrow returns to the profile picker
+without closing the board. **Przerwij produkcję** requires confirmation.
+See [interrupting a board](pcb-workflow.md#persistence-and-api).
+### One surface per setup
 
-Change the tool at this point using only Z, then start the next stage explicitly.
-Production probing requires the saved X/Y within 0.01 mm and measures a new Z
-for the mounted tool. If X/Y moved, return manually at a safe clearance.
-Diagnostic Z measurements can use another reference and do not replace the
-saved tool-change point. A new live XY confirmation clears the saved point.
-The preview and confirmation use the selected grid. Changing its dimensions
-requires a new matching map before Start; spacing must be at least 0.01 mm.
-The single dialog explicitly authorizes spindle startup after successful CAM and
-fresh Z. The permanently connected probe lead remains on the spindle housing.
-Every drilling diameter still requires a physical tool change and another explicit
-**Wykonaj etap** confirmation. Other stages never start automatically.
+1. In **Ścieżki**, set X/Y zero at the lower-left corner of the finished
+   board as seen from the machined side. Move manually to X −1, Y −1 mm
+   above intact copper outside the cuts. Verify probe contact and release,
+   wire and clamp clearance, and the available Z travel.
+2. Check the preview. The full grid extends 1.75 mm beyond each edge to
+   cover the supported outline tools. Allow at least 2 mm of supported stock
+   around the board. Every point must have electrical continuity to the probe.
+   Choose 3–11 points per axis (default 5×5). The controller checks that the
+   plan encloses the actual program before probing.
+3. **Przygotuj SD** measures the reference, sets G54 Z and samples the grid.
+   For a scan without cutting, use **Zmierz mapę Z bez frezowania** in the
+   Ścieżki drawing preview. It requires the measured stock thickness and XY
+   datum. It never runs CAM or starts a spindle. Check every contact location
+   again if copper has already been removed.
+4. Select **Otwory** or **Obrys**. These stages display the shared map status.
+   Each explicit start measures only the mounted tool at the original reference
+   (XY tolerance 0.01 mm). The new G54 Z accounts for the tool length.
+   The same relative heights correct the entire job. No corner or edge scan
+   is available, including during recovery. Each drill diameter needs a new
+   tool change, confirmation and touch. No automatic stage or tool changes.
+5. The final SD file returns to the
+   reference with the spindle off. Wait for confirmed arrival and spindle
+   stop before changing the tool. A failed cut never initiates a return.
 
-**Tylko pomiar Z** references and measures the source board area without needing
-CAM or material thickness and never starts machining. Its diagnostic map has no
-production job identity. A machining cycle measures again with the mounted tool
-and checks that the frame covers the validated program.
+The grid lasts only in the live controller session. Changing board, stock,
+XY datum, grid dimensions or relevant probe settings, loss of connection or
+position, and starting a replacement scan invalidate it. If missing, inspect
+the setup and measure in **Ścieżki**. Unclamping or shifting the board requires
+a new setup even if reported coordinates have stayed constant. A saved job
+checkpoint remains specific to that job and cannot recreate the shared grid.
+The probe lead stays on the spindle housing.
+
 **Ponów przygotowanie** is a small secondary recovery action after CAM failure.
 
 ### Probe readiness and retry
 
 The Project view lists every current condition preventing execution beside the
 Start button. The same readiness result drives the disabled state and its text:
-connection/fresh Idle, current coordinates, released probe input, live XY
+Wi-Fi for SD, fresh Idle, current coordinates, released probe input, live XY
 datum, valid material/tool, source bounds, geometry and exact reduction approval.
 Diagnostic measurement has its own smaller set of prerequisites. A failed older
 cycle is historical evidence, not a permanent execution interlock. Recovery
@@ -71,12 +78,14 @@ details link to Move without moving or zeroing anything automatically.
 Project execution and diagnostic probing authorize a first reference descent of
 up to 10 mm below the current position, stopping at contact. The confirmation
 shows current XY, start/target Z, limit and feed; work Z is not a measurement of
-the physical air gap. Following a successful reference, every grid descent is
-still capped at 1.4 mm from the measured clearance. Manual/legacy surface scans
-retain their existing reference cap. All existing contact, modal, ownership,
+the physical air gap. Every project descent uses G38.3 from its first move.
+Use the [station settings](setup.md#workstation-probe-settings) for the
+gap above the latest contact and a shared feed for Z lift and XY travel.
+Each grid descent is capped at 1.4 mm from its reported start. Manual
+surface scans retain their own limits. All existing contact, modal, ownership,
 coordinate and machine-state guards apply.
 
-Project probes use G38.3. A missing contact is recoverable only after the controller
+A missing contact is recoverable only after the controller
 reports a coherent PRB success=0 at the commanded limit, acknowledges the command
 and confirms fresh Idle, unchanged XY/WCO and a released probe. The probe and
 cycle end without assigning Z or starting any machining. USB, XY, selected tool,
@@ -124,7 +133,7 @@ parser checks, source/artifact hashes, operator approval, XY, Z and Stop gates r
 
 One setup binds the source package, measured thickness and live G54 X/Y offset.
 All stages must retain that X/Y datum. Position with Move, select the project,
-and press **Ustaw tutaj zero X/Y** in the common material section. This single
+and press **Ustaw zero X/Y** below the measurement plan. This single
 explicit click writes the zero immediately; no extra dialog, navigation action
 or retain-existing-zero alternative is shown. No disconnect/reconnect is needed.
 XY can be set before thickness and before CAM has been computed. The first
@@ -159,12 +168,18 @@ Operator-only routes require `X-PiloMill-Token`; POST requires same-origin JSON:
 - `POST /api/pcb-projects/xy`: `setupId`, `mode: set|retain`, `position: [x,y,z]`,
   `confirmed: true`. The explicit zero button is the operator confirmation.
 - `POST /api/pcb-projects/execute`: setup/stage, thickness, selected profile
-  ID/fingerprint, current position, grid counts, `confirmed: true`,
-  `fixed_probe: true` and through-cut approval when applicable. Returns the accepted cycle. A reduction candidate
+  ID/fingerprint, current position, isolation grid counts or the live
+  `cnc.project_grid.id` as `baseMapId` for drilling and outline, `confirmed: true`,
+  `fixed_probe: true`, `delivery: "sd"` and through-cut approval when applicable.
+  Omitted delivery defaults to SD. Streaming is rejected. A reduction candidate
   additionally requires the exact
   `acceptedPadTrim` pair described above before any probing can begin. `/measure`
-  never accepts reduction as authority to cut and never starts machining.
+  only accepts isolation and never starts machining. Use `forProject: true`
+  with thickness and the fixed reference to create a shared grid. A legacy
+  diagnostic scan cannot publish its samples as a project grid.
 - `project_cycle_stop` cancels the cycle, including preparation.
+- `project_interrupt` requests the same stop after confirmation for a
+  specific `setup_id` and `cycle_id`. The unscoped Stop stays available.
 - `POST /api/pcb-projects/load`: `setupId`, `stage`, `confirmedTool: true`, and
   fresh `confirmedThroughCut: true` for full-through outline profiles.
 

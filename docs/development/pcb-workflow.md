@@ -11,11 +11,11 @@ Enter measured laminate thickness for every new stock setup. Refreshing a loaded
 project restores its existing setup, not an assumed thickness for new stock.
 The immutable CAM request captures independent tool profiles and setup values.
 V-bit calibration is required only for isolation. The project uses one measured
-thickness and shared X/Y; a profile selector appears only when needed.
+thickness and shared X/Y. Assign profiles on the project dashboard.
 
-In **Ścieżki**, new workspaces default to one lane with no junction
-extension and zero overlap. Check previously saved settings before
-comparing with Tractor. For a wider cut, choose two lanes with 50% or 75% overlap.
+New V-bit profiles default to one lane. Set **Szerokość izolacji** in
+**Profile → Ścieżki**. Older profiles inherit the project's stored value.
+For a wider cut, choose two lanes with 50% or 75% overlap.
 The second pass moves outward by 50% or 25% of the measured cutting width,
 respectively. Tight areas may omit the extra pass. Changing the overlap
 requires new CAM and a new review if copper removal needs acceptance.
@@ -74,23 +74,18 @@ automatically when a previous phase finishes. Flat tools use their recorded
 mechanical parameters and the existing Default profile, never V-bit compensation.
 The application switches that profile only on the operator's explicit stage load.
 
-Isolation requires a fresh grid of at least 3 by 3. Every drill change requires a
-fresh reference and four frame corners in the guided Project view. The legacy
-manual drilling flow uses a one-point Z probe. Both bind to the exact loaded
-job and unchanged work offsets. The operator's tip overrun includes the
-required allowance; there is no separate uncertainty field or allowance gate.
-Old API recipes keep the preceding-map spread plus uncertainty check.
+The guided project uses [one surface per setup](pcb-projects.md#one-surface-per-setup).
+Only Ścieżki scans a full grid, at least 3×3. For each new drill diameter
+and for the outline cutter, the approved cycle takes one reference touch
+at X −1, Y −1 mm. The new zero is applied to the stored relative heights.
+The stage cannot start without a live, matching grid covering the program.
+Only Ścieżki offers measurement without a machining cycle.
+Legacy standalone CAM outside the project retains its separate Z preparation.
+The operator's drill overrun includes the allowance. Old API recipes keep
+their spread and uncertainty check. A removable touch plate with thickness
+compensation is unsupported.
 
-Guided outline probes the reference and four corners on the uncut copper
-frame. The optional edge midpoints and legacy manual outline use an eight-point
-perimeter. The setup requires at least 2 mm of supported blank beyond each edge,
-safe clamps and verified electrical continuity. The centre is virtual only in
-the interpolation lattice in eight-point mode. The guided frame surrounds the
-entire program, including any internal mounting holes. Do not use disconnected
-PCB copper, holes or milled grooves as electrical references. A removable touch
-plate with thickness compensation is not implemented by this flow.
-
-The server requires the fresh matching map, correct perimeter mode, unchanged XY,
+The server requires a matching map, current tool reference, unchanged XY,
 and original CAM parameters at Start. It rejects feed/depth overrides and repeated
 Starts of a completed/stopped/failed flow operation. Reloading an incomplete stage
 creates a new job and requires new Z preparation. Existing exclusive sender,
@@ -98,17 +93,26 @@ controller-status, confirmation, pause/stop and surface-offset checks remain act
 
 ## Persistence and API
 
-Choose **Karta SD (Wi-Fi)** under **Przygotowanie PCB**. The project keeps this
-choice on the Pi. **Zmierz Z dla SD** prepares the toolpaths and starts
-measurement. **Start z SD** is a separate operator approval after parking.
+All projects use the controller SD card. Older workspace selections migrate
+to SD. **Przygotuj SD** prepares toolpaths and starts measurement over Wi-Fi.
+**Start z SD** requires separate operator approval after parking. Reconnection
+does not authorize cutting. A historical stream record can be inspected or
+discarded. The panel cannot start an uploaded NC file or resume a stream.
 The mobile project list reopens after reload and provides an entry to the
 running stage. Longer forms use buttons to turn pages inside the bottom panel.
 
-Use **Opcje** in a project to start a new board or finish the current project.
-Starting over opens the isolation stage with a fresh setup. Finishing returns
-to the project list. Reopening the finished project starts with a fresh
-board and the saved project presets. Both actions keep machining history and
-require an idle controller if connected. They send no machine commands.
+**Przerwij produkcję** opens a confirmation. With no active operation,
+confirmation closes the setup and returns to Projects. Reopening creates a
+fresh board with saved presets. Closing preserves history, requires an idle
+controller if connected and sends no machine command.
+
+During an active stage the confirmed action is bound to the setup and cycle.
+The Pi checks both IDs under the sender lock and uses the existing stage stop.
+The panel waits for the stopped cycle and inactive job, probe and SD states
+before returning to Projects. Any checkpoint remains available. A lost
+connection to the panel or an unconfirmed SD stop keeps the operator on
+the current screen. Immediate **Stop** and **Stop etapu** remain independent
+of this confirmation.
 
 The project shows missing prerequisites next to the start controls. Select an
 item to open the corresponding PCB setup, tool, probe settings or geometry.
@@ -116,35 +120,23 @@ On mobile, **Pokaż wszystkie** opens the full list when space is limited.
 Waiting for fresh status is shown separately from operator actions. The
 standalone Z measurement has its own prerequisites and never starts machining.
 
-The experimental SD delivery mode is also available through the service. In
+For the SD workflow in
 `POST /api/pcb-projects/execute`, pass `delivery: "sd"` with the usual project,
-tool and confirmation data. The Pi probes the selected tool against the same
-surface plan and parks at project X/Y zero, 2 mm above the measured surface.
-It then waits for a separate, operator-confirmed `project_sd_start` action
-with the current `cycle_id`. A configured pause within a stage uses the
-same low parking position. The final SD file lifts 15 mm higher at the
-parking point for a tool change. Streamed isolation and drilling also
-return at travel height before lifting to 17 mm above the measured surface
-at the tool change point. Verify there is enough upward Z travel before
-starting the stage.
-
-For SD stages and streamed passes with a stop at X0 Y0, keep conductive
-copper accessible at the origin. If both the first Z touch and the grid
-miss the origin, the Pi probes X0 Y0 immediately after the reference touch.
-This extra touch uses the grid descent limit of 1.4 mm and leaves G54
-unchanged. Its measured height sets the parking level and contributes to
-travel clearance. The original grid still determines all cutting heights.
-Missing contact stops the cycle before the grid. Check the copper and the
-probe circuit before starting a new measurement. A diagnostic Z-only scan
-does not add the parking touch.
+tool and confirmation data. The Pi measures Z according to the stage and
+parks at project X/Y zero, 2 mm above the interpolated surface. The shared
+grid includes the origin, so this parking move needs no extra touch.
+The controller waits for a separate, operator-confirmed `project_sd_start`
+action with the current `cycle_id`. An intermediate pause uses the same
+low parking position. The final SD file returns at travel height to the reference point, then lift to
+17 mm above the reference. Verify enough upward travel before starting.
 
 After replacing the tool, start the next stage with its existing button.
 Check that the new tool has more than 10 mm of clearance before confirming.
 When the tool is at the confirmed exchange position, the panel jogs Z
 down 10 mm, checks Idle at the lower position, and starts Z probing.
-X/Y and work offsets stay unchanged during the jog. In SD mode, starting
-machining after the probe still requires **Start z SD**. Keep V-bit outline
-cuts in a separate stage before choosing SD delivery.
+X/Y and work offsets stay unchanged during the jog. Starting machining
+after the probe still requires **Start z SD**. Keep V-bit outline cuts
+in a separate stage.
 
 ### Recover a scheduled SD stop after a controller reset
 

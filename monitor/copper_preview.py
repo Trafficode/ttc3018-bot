@@ -1,3 +1,8 @@
+# ---------------------------------------------------------------------------
+# copper_preview.py
+# 2026-12-24
+# - Report fitted cutter paths, motion features and unreachable edges to Tractor.
+# ---------------------------------------------------------------------------
 """Read-only, offline Tractor view of the same isolation planner as the mill."""
 import argparse
 import io
@@ -6,28 +11,18 @@ from pathlib import Path
 import tempfile
 import zipfile
 
-from shapely import affinity, union_all
+from shapely import affinity, get_parts, union_all
 from shapely.geometry import LineString, Point, Polygon, box
 
-from monitor.cam_geometry import (_motion, _plan, emitted_paths, polygons,
-                                  read_archive, transform_geometry)
+from monitor.cam_geometry import (MARGIN, TOLERANCE, _motion, _plan, emitted_paths, polygons,
+                                  read_archive, rounded_sweep, transform_geometry)
 from monitor.cam_finishing import cleanup_paths
+from monitor.corner_feed import _features
 from monitor.isolation import isolation_settings
 from monitor.milling_time import milling_motion
-from monitor.jobs import parse_program
+from monitor.jobs import MAX_FILE_BYTES, MAX_PROGRAM_COMMANDS, parse_program
 from monitor.project_bundle import read_bundle
-
-
-def _openings(bundle, matrix):
-    cuts = []
-    for h in bundle["holes"]:
-        cuts.append(Point(h["x"], h["y"]).buffer(h["diameterMm"]/2))
-    for h in bundle["mounting"]:
-        cuts.append(affinity.scale(Point(h["x"], h["y"]).buffer(1),
-                                   h["size"][0]/2, h["size"][1]/2))
-    for h in bundle["slots"]:
-        cuts.append(LineString(h["slotEnds"]).buffer(h["diameterMm"]/2))
-    return affinity.affine_transform(union_all(cuts), matrix)
+from monitor.pad_isolation import openings as _openings
 
 
 def _path(shape):
@@ -35,7 +30,29 @@ def _path(shape):
                    for p in polygons(shape) for ring in [p.exterior, *p.interiors])
 
 
-def reference_motion(program):
+def _timing_paths(paths):
+    """Keep ordered strokes and CAM turn indices before feed subdivision.
+
+    XY is packed in 0.00001 mm units. Classify the original vertices so a
+    virtual feed split cannot turn a chord into a new corner or break an arc.
+    """
+    strokes = []
+    for path in paths:
+        vertices = []
+        for point in path:
+            point = tuple(point)
+            if not vertices or point != vertices[-1]:
+                vertices.append(point)
+        if len(vertices) < 2:
+            raise ValueError("Brak długości ścieżki do obliczenia czasu.")
+        xy = []
+        for x, y in vertices:
+            xy.extend((round(x * 100000), round(y * 100000)))
+        strokes.append({"xy": xy, "turns": _features(vertices)})
+    return strokes
+
+
+def reference_motion(program, paths=None):
     """Same travel model as ProjectOperation, without an assumed first XY move."""
     distances = {}
     motion = milling_motion(program, cut_by_feed=distances)
@@ -44,8 +61,13 @@ def reference_motion(program):
     travel_z = (motion["fixedRapidZMm"] + motion["entries"] * clearance) * 60 / 300
     fixed = (motion["fixedSeconds"] - sum(mm * 60 / feed for feed, mm in distances.items())
              + motion["entrySecondsPerMm"] * clearance + travel_xy + travel_z)
-    return {"fixedSeconds": fixed, "straightMm": distances.get(40, 0),
-            "cornerMm": distances.get(20, 0), "cornerFeed": 20}
+    timing = {"fixedSeconds": fixed, "straightMm": distances.get(40, 0),
+              "cornerMm": distances.get(20, 0), "cornerFeed": 20}
+    if paths is not None:
+        if len(paths) != motion["entries"]:
+            raise ValueError("Niezgodna liczba zagłębień w symulacji czasu.")
+        timing["strokes"] = _timing_paths(paths)
+    return timing
 
 
 def cleanup_preview(stock, copper, grooves, diameter, model, back):
@@ -67,6 +89,23 @@ def cleanup_preview(stock, copper, grooves, diameter, model, back):
     return {"size": [w, h], "targets": [
         {"area": piece.area, "path": _path(affinity.affine_transform(piece, flip))}
         for piece in sorted(islands, key=lambda p: p.area)]}
+
+
+def missed_edges(target, sweep, stock, back, checked=None):
+    """Map uncovered Gerber edges to the same board frame as the preview."""
+    _, _, width, height = stock.bounds
+    missing = (union_all([LineString(p) for p in checked]) if checked else
+               target.boundary.difference(sweep.buffer(TOLERANCE + MARGIN)))
+    flip = [-1 if back else 1, 0, 0, -1, width if back else 0, height]
+    drawing = affinity.affine_transform(missing, flip)
+    lines = []
+    for line in get_parts(drawing):
+        if line.length > 0:
+            lines.append("M" + "L".join(
+                f"{x:.5f},{y:.5f}" for x, y in line.coords
+            ))
+    return {"size": [width, height], "path": "".join(lines),
+            "lengthMm": missing.length}
 
 
 def render(data, width, lanes, overlap, overcut, *, details=False):
@@ -95,7 +134,7 @@ def render(data, width, lanes, overlap, overcut, *, details=False):
     if not content:
         raise ValueError(report["checks"]["findings"][0]["message"])
     program = parse_program("isolation.nc", content)
-    sweep = emitted_paths(program).buffer(width/2, quad_segs=32)
+    sweep = rounded_sweep(emitted_paths(program), width/2)
     target = union_all([Polygon(p[0], p[1:]) for p in view["copper"]])
     stock = box(*view["bounds"])
     holes = _openings(bundle, report["transform"]["matrix"])
@@ -123,11 +162,26 @@ def render(data, width, lanes, overlap, overcut, *, details=False):
            f'<g transform="{flip}" fill-rule="evenodd">{body}</g></svg>')
     extra = {}
     if details:
-        extra["timing"] = reference_motion(program)
+        # Use the same required edges as the rounded sweep after local joins.
+        if (report["optimization"]["fittedContours"]
+                and report["checks"]["inaccessibleBoundaryMm"] > .02):
+            extra["missedEdges"] = missed_edges(
+                target, sweep, stock, project["side"] == "B.Cu", view.get("missedEdges")
+            )
+        extra["timing"] = reference_motion(program, view["paths"])
+        extra["timing"]["referenceProgram"] = {
+            "bytes": len(content.encode("utf-8")), "commands": len(program["lines"]),
+            "maxBytes": MAX_FILE_BYTES, "maxCommands": MAX_PROGRAM_COMMANDS,
+        }
         extra["cleanup"] = ({"error": "Dobierz rowek bez ubytku miedzi."}
                             if report["padTrimReview"] else
                             cleanup_preview(stock, original, sweep, width, model, project["side"] == "B.Cu"))
     return svg, {"engine": report["engine"], **report["isolation"], **extra,
+                 "autoIsolation": report.get("autoIsolation"),
+                 "fittedContours": report["optimization"]["fittedContours"],
+                 "inaccessibleBoundaryMm":
+                     report["checks"]["inaccessibleBoundaryMm"],
+                 "copperLossMm2": report["checks"]["copperLossMm2"],
                  "commonLineMm": report["optimization"]["commonLineMm"],
                  "sharedPour": report["optimization"]["sharedPour"],
                  "sharedPourFallback": report["optimization"]["sharedPourFallback"],
@@ -169,3 +223,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+# ---------------------------------------------------------------------------
+# end of file
+# ---------------------------------------------------------------------------

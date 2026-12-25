@@ -8,6 +8,7 @@ from monitor.jobs import WORD
 def sd_timing(program, start_z, motion, info):
     """Estimate motion on a compiled SD file. Read progress is only a hint."""
     rapid = 300
+    z_limit = math.inf
     for row in info or ():
         if row.startswith("$112="):
             try:
@@ -15,7 +16,7 @@ def sd_timing(program, start_z, motion, info):
             except ValueError:
                 continue
             if math.isfinite(configured) and configured > 0:
-                rapid = configured
+                rapid = z_limit = configured
     acceleration = motion.get("acceleration")
     position = (0, 0, start_z)
     feed = mode = None
@@ -37,6 +38,8 @@ def sd_timing(program, start_z, motion, info):
             distance = math.dist(position, target)
             if distance:
                 speed = (rapid if mode == 0 else feed) / 60
+                if "Z" in words and "X" not in words and "Y" not in words:
+                    speed = min(speed, z_limit / 60)
                 seconds = distance / speed
                 # Retracts and level transfers start and end at a change of
                 # axis. Do not model each short compensated cut as a stop.
@@ -50,6 +53,40 @@ def sd_timing(program, start_z, motion, info):
         while len(samples) * total <= offset * 1000:
             samples.append(round(elapsed, 2))
     return samples
+
+
+def profile_motion(program, profile):
+    """Keep the original aggregate and separate mapped travel for each V pass."""
+    result = milling_motion(program)
+    rows = profile.get("cut_passes") or []
+    if not any(row.get("travel") for row in rows):
+        return result
+    marks = [m for m in program.get("pass_starts", []) if m["kind"] == "isolation"]
+    if len(marks) != len(rows):
+        raise ValueError("Brak granic przejazdów profilu.")
+    starts = [0] + [m["index"] for m in marks[1:]]
+    overrides = [row.get("travel") for row in rows]
+    if "v_outline_start" in program:
+        starts.append(program["v_outline_start"])
+        overrides.append(None)
+    lines = program["lines"]
+    sections = []
+    for i, (start, end) in enumerate(zip(starts, starts[1:] + [len(lines)])):
+        # A detached pass needs the preceding retract to identify its first plunge.
+        segment = lines[max(0, start - 1):end]
+        stops = [m for m in program["pass_starts"] if start <= m["index"] < end and m["stop"]]
+        part = milling_motion({"lines": segment, "pass_starts": [
+            {**mark, "index": mark["index"] - max(0, start - 1)} for mark in stops
+        ]})
+        xy = {}
+        for line in reversed(segment):
+            for axis, value in WORD.findall(line["code"]):
+                if axis in "XY":
+                    xy.setdefault(axis, float(value))
+            if len(xy) == 2:
+                break
+        sections.append({"motion": part, "travel": overrides[i], "lastXY": [xy["X"], xy["Y"]]})
+    return {**result, "sections": sections}
 
 
 def milling_motion(program, *, cut_by_feed=None):

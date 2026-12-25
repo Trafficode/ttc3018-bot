@@ -8,6 +8,13 @@ Saved V-bit, drill and outline profiles can be deleted from the top of their
 editor after confirmation. The built-in Default V-bit profile stays available.
 Deleting a shared legacy recipe removes it from both mechanical profile lists.
 Rebuild any prepared CAM that depends on a deleted profile.
+
+The V-bit geometry table shows the nominal width of one groove at 0.10 mm,
+0.20 mm and a custom positive depth (comma or decimal point). It uses the
+current tip width and full included angle: `tip + 2 * depth * tan(angle / 2)`.
+The calculator ignores calibration and track overlap. Its input is transient
+and never changes a profile or the permitted 0.01–0.30 mm pass depth range.
+
 Settings can persist a draft without observations. A draft can run profile
 tests, but it cannot generate production CAM. Changing cutting conditions
 returns the profile to draft and leaves its previous revision in history.
@@ -42,7 +49,7 @@ corner settings retains the measured model and observations but clears the
 groove confirmation if the effective settings change. Regenerate CAM for the
 updated profile. GRBL still controls the physical acceleration.
 
-The V-bit profile has one **Dynamika ruchu** section for its isolation and
+The V-bit profile has one **Dynamika i rozruch** section for its isolation and
 shallow-outline passes.
 Choose a shared acceleration and braking rate for X, Y and Z from 1 to 10
 mm/s² in steps of 1, and a GRBL junction deviation from 0.001 to 0.010 mm in
@@ -51,6 +58,11 @@ job. These options apply to profile test cuts and validated CAM using the
 matching saved profile revision. Existing profiles with matching values
 across passes can use those values in SD mode. If an old profile has
 different values, select shared values in the profile editor before using SD.
+
+Open **Szacunek hamowania** in **Dynamika i rozruch** to compare all passes.
+Each row uses the current straight feed for that pass and the shared motion
+settings. Keep this estimate out of the cutting and travel tabs. All three
+tool editors share a full-width row of equal cancel and save buttons.
 
 The editor estimates junction speed and braking distance for a 90° turn from
 X to Y after a straight long enough to reach the selected XY feed. Short

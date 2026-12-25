@@ -1,0 +1,112 @@
+.profile-hub { --tool-ink: #202a34; --tool-gold: #9c5904; min-width: 0; container-type: inline-size; }
+.profile-hub:has(.profile-workflow,.tool-editor) .profile-stage-picker,
+.profile-hub:not(:has(.profile-workflow,.tool-editor)) .profile-stage-context { display: none; }
+.compact .profile-hub .profile-stage-context {
+  color: var(--tool-gold); font-weight: 650; font-size: 13px; margin: 0 0 10px;
+}
+.profile-hub .profile-stage-title,.profile-hub .process-heading {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+}
+.compact .profile-hub .profile-stage-title h2,.compact .profile-hub .process-heading h2 {
+  display:block; font-size:16px; font-weight:700; color:var(--tool-ink); margin:0; line-height:1.3;
+}
+.profile-stage-choices {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:10px 0 22px}
+.compact .profile-hub .profile-stage-choices button {
+  position:relative;display:flex;align-items:center;justify-content:flex-start;gap:12px;
+  min-height:94px;min-width:0;width:100%;padding:14px 16px;
+  border:1px solid var(--border);border-radius:11px;background:var(--surface);
+  color:var(--tool-ink);text-align:left;
+}
+.compact .profile-hub .profile-stage-choices button:hover {border-color:#b9873b}
+.compact .profile-hub .profile-stage-choices button[aria-pressed=true] {
+  border-color:#ad711c;box-shadow:inset 0 0 0 1px #ad711c;background:#fff0d3;color:#603600;
+}
+.compact .profile-hub .profile-stage-choices button>svg:first-child {width:27px;height:27px;flex:none;color:#69737c}
+.compact .profile-hub .profile-stage-choices button[aria-pressed=true]>svg:first-child {color:var(--tool-gold)}
+.compact .profile-hub .process-profiles>.profile-row-group {border:none}
+.compact .profile-hub .profile-pass-overview h3 {margin:0}
+.compact .profile-hub .profile-pass-overview .profile-pass-add {font-weight:550;margin-left:auto}
+.profile-form-actions {
+  display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr);
+  gap:10px; width:100%; min-width:0;
+}
+.compact .profile-hub .profile-form-actions>button {
+  justify-content:center; width:100%; min-width:0; min-height:46px;
+  padding:9px 6px; font-size:15px; line-height:1.25;
+}
+.compact .profile-hub .profile-row-group .profile-row-icon svg {width:22px;height:22px}
+.compact .profile-hub .profile-stage-choices button .stage-check {width:16px;height:16px}
+.profile-stage-choices button[aria-pressed=true]>svg {color:var(--tool-gold)}
+.profile-stage-choices button span {display:grid; gap:3px; min-width:0}
+.compact .profile-hub .profile-stage-choices button strong {font-size:16px;line-height:1.25;font-weight:700;color:inherit}
+.compact .profile-hub .profile-stage-choices button small {font-size:13px;line-height:1.25;font-weight:450;color:var(--muted)}
+.profile-stage-choices .stage-check {position:absolute;right:9px;top:9px}
+.profile-hub button:focus-visible {outline:3px solid #32639c;outline-offset:2px}
+.compact .profile-hub .process-heading {margin:0 0 10px}
+.compact .profile-hub .process-profiles .process-heading button {
+  display:flex;justify-content:center;align-items:center;width:auto;
+  color:#fff;background:var(--tool-ink);border-color:var(--tool-ink);
+  padding:0 14px;min-height:42px;font-weight:600;gap:6px;border-radius:8px;
+}
+.compact .profile-hub .process-profiles .process-heading button:enabled:hover {background:#354352}
+.compact .profile-hub .process-list {display:grid;gap:0;min-width:0}
+.compact .profile-hub .process-list>button,
+.compact .profile-hub .process-profiles .profile-row-group>.profile-page-row {
+  display:flex;align-items:center;justify-content:space-between;width:100%;gap:12px;
+  min-height:74px;padding:13px 15px;text-align:left;background:var(--surface);
+  color:var(--tool-ink);border:1px solid var(--border);border-radius:0;
+}
+.compact .profile-hub .process-profiles :is(.process-list,.profile-row-group)>button:first-child {border-radius:10px 10px 0 0}
+.compact .profile-hub .process-profiles :is(.process-list,.profile-row-group)>button:last-child {border-radius:0 0 10px 10px}
+.compact .profile-hub .process-profiles :is(.process-list,.profile-row-group)>button:only-child {border-radius:10px}
+.compact .profile-hub .process-profiles :is(.process-list,.profile-row-group)>button+button {border-top:0}
+.compact .profile-hub .process-profiles :is(.process-list,.profile-row-group)>button:enabled:hover {background:#fdf3df}
+.compact .profile-hub .process-profiles :is(.process-list,.profile-row-group)>button>span {display:grid; gap:4px; min-width:0; overflow-wrap:anywhere}
+.compact .profile-hub .process-profiles :is(.process-list,.profile-row-group) strong {font-size:15px;line-height:1.35}
+.compact .profile-hub .process-profiles :is(.process-list,.profile-row-group) small {font-size:13px;color:var(--muted);font-weight:400;line-height:1.4}
+.compact .profile-hub .process-profiles :is(.process-list,.profile-row-group) svg {color:var(--muted);flex:none}
+.compact .profile-hub .cut-page-select {display:grid;grid-template-columns:1fr 1fr;padding:3px;gap:3px;
+  background:#e9e7e1;border-radius:9px;margin:4px 0 6px}
+.compact .profile-hub .cut-page-select button {font-size:14px;min-height:42px;justify-content:center;
+  color:var(--muted);font-weight:550;background:none;border:1px solid transparent;border-radius:7px}
+.compact .profile-hub .cut-page-select button[aria-pressed=true] {background:white;color:var(--tool-ink);
+  border-color:#d8d5cc;box-shadow:0 1px 3px #20273112}
+.profile-hub .station-travel {display:grid;gap:8px;text-align:left;font-size:14px}
+.profile-hub .station-travel p {margin:0;color:var(--muted)}
+.compact .profile-hub .profile-pass-fields {grid-template-columns:repeat(3,minmax(0,1fr));align-items:end;gap:13px}
+.compact .profile-hub .profile-pass-fields :is(.app-select,.parameter-field) {margin:0}
+.compact .profile-hub .profile-pass-fields .app-select>label {line-height:1.3;font-size:13px}
+.compact .profile-hub .profile-pass-fields .app-select>button {min-height:44px}
+.profile-identity { display:grid; gap:6px; min-width:0; }
+.compact .profile-hub .profile-identity>label {
+  margin:0; font-size:13px; font-weight:550; color:var(--ink);
+}
+.profile-identity-row { display:flex; align-items:stretch; gap:10px; min-width:0; }
+.compact .profile-hub .profile-identity-row input {
+  flex:1 1 0; width:0; min-width:0; font-size:16px; font-weight:400; padding:8px 12px;
+}
+.compact .profile-hub .profile-identity-row :is(input,button) {
+  min-height:44px; margin:0; border-radius:9px;
+}
+.profile-hub .profile-identity-row :focus-visible,
+.profile-hub .groove-input input:focus-visible { outline-offset:-2px; outline-width:2px; }
+.compact .profile-hub .profile-identity-row .profile-delete-trigger {
+  gap:6px; padding:6px 12px; font-size:14px; white-space:nowrap; font-weight:550;
+}
+@container(max-width:325px) {
+  .compact .profile-hub .profile-identity-row .profile-delete-trigger { font-size:13px; padding-inline:8px; }
+}
+@container(max-width:640px) {
+  .profile-stage-choices {gap:7px;margin:8px 0 20px}
+  .compact .profile-hub .profile-stage-choices button {flex-direction:column;justify-content:center;
+    padding:13px 2px 11px;gap:7px;text-align:center;min-height:108px}
+  .compact .profile-hub .profile-stage-choices button strong {font-size:15px}
+  .compact .profile-hub .profile-stage-choices button small {font-size:12px}
+  .profile-stage-choices .stage-check {top:6px;right:6px}
+  .compact .profile-hub .profile-pass-fields {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+}
+@container(max-width:325px) {
+  .profile-stage-choices {gap:4px}
+  .compact .profile-hub .profile-stage-choices button small {font-size:11px}
+  .compact .profile-hub .profile-stage-title h2 {font-size:15px}
+}

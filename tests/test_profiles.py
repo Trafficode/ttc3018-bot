@@ -76,7 +76,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_draft_and_completed_double_pass_measurements(self):
         draft = self.store.create({**CONFIG, "source": "settings", "name": "Szkic",
-                                   "finishing_overlap_mm": .13,
+                                   "finishing_overlap_mm": .13, "isolation_overlap_percent": 75,
                                    "corner_feed": 25, "outline_feed": 40, "depth_passes": 2})
         self.store.select(draft["id"])
         store = ProfileStore(self.path)
@@ -102,6 +102,7 @@ class ProfileTests(unittest.TestCase):
         result = store.update(payload)
         self.assertFalse(result.get("draft"))
         self.assertNotIn("finishing_overlap_mm", result)
+        self.assertEqual(result["isolation_overlap_percent"], 75)
         self.assertEqual(result["corner_feed"], 25)
         self.assertEqual(result["outline_feed"], 40)
         self.assertEqual(result["depth_passes"], 2)
@@ -119,6 +120,23 @@ class ProfileTests(unittest.TestCase):
         self.assertNotIn("groove_verification", current)
         with self.assertRaises(ValueError):
             store.update({**payload, "profile_fingerprint": current["fingerprint"]})
+
+    def test_lane_count_does_not_change_depth_passes_or_fabricate_calibration(self):
+        data = {**CONFIG, "source": "settings", "name": "Lanes", "depth_passes": 2}
+        for invalid in (False, True, 25, 100, -1, None, "50", 50.0):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                self.store.create({**data, "isolation_overlap_percent": invalid})
+        draft = self.store.create(data)
+        self.assertNotIn("isolation_overlap_percent", draft)
+        for value in (50, 75, 0):
+            updated = self.store.update({**data, "profile_id": draft["id"],
+                "profile_fingerprint": draft["fingerprint"], "isolation_overlap_percent": value})
+            self.assertNotEqual(draft["fingerprint"], updated["fingerprint"])
+            self.assertEqual(updated["depth_passes"], 2)
+            self.assertIsNone(updated["model"])
+            self.assertEqual(updated["isolation_overlap_percent"], value)
+            self.assertIn(updated, ProfileStore(self.path).data["profiles"])
+            draft = updated
 
     def test_legacy_overlap_keeps_signed_calibration_and_drops_on_edit(self):
         before = self.activate()

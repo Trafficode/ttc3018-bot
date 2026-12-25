@@ -4,16 +4,38 @@ import unittest
 from shapely.geometry import box
 
 from monitor.copper_preview import cleanup_preview, reference_motion
+from monitor.cam_geometry import _motion
 from monitor.jobs import parse_program
+from monitor.isolation import CLEANUP_DEFAULTS
 from monitor.pcb_projects import PcbProjects
 
 
 class InspectorTests(unittest.TestCase):
+    def test_timing_keeps_unsplit_vertices_and_closed_corner_indices(self):
+        paths = [[(0, 0), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0)],
+                 [(3, 4), (5, 4)]]
+        model = dict(id='0'*16, fingerprint='0'*64, depth=.1,
+                     corner_feed=20, corner_distance_mm=.2,
+                     conditions=dict(feed=40, plunge=20, power=1000))
+        _, program = _motion(paths, model, 3)
+        timing = reference_motion(program, paths)
+        self.assertAlmostEqual(timing["cornerMm"], .8)
+        self.assertAlmostEqual(timing["straightMm"], 5.2)
+        loop, line = timing["strokes"]
+        self.assertEqual(loop["turns"], [(1, 1), (2, 2), (3, 3), (4, 4)])
+        self.assertEqual(len(loop["xy"]), 10)
+        self.assertEqual(line["xy"], [300000, 400000, 500000, 400000])
+        self.assertEqual(line["turns"], [])
+        with self.assertRaisesRegex(ValueError, "zagłębień"):
+            reference_motion(program, paths[:1])
+
     def test_new_projects_match_tractor(self):
         state = PcbProjects.empty_workspace()
         self.assertEqual((state['overlap'], state['overcutMm']), (0, 0))
-        self.assertEqual(state['cleanup']['maxWidthMm'], 0)
-        self.assertEqual(state['cleanup']['maxAreaMm2'], .25)
+        self.assertNotIn('cleanup', state)
+        # Offline Tractor copper inspection keeps its own defaults.
+        self.assertEqual(CLEANUP_DEFAULTS['maxWidthMm'], 0)
+        self.assertEqual(CLEANUP_DEFAULTS['maxAreaMm2'], .25)
 
     def test_feed_change_excludes_plunge_travel_and_corner(self):
         program = parse_program('test.nc', '\n'.join([

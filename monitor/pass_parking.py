@@ -38,12 +38,10 @@ def parking(surface, travel, origin):
         raise ValueError("Zatrzymania między przejazdami wymagają aktualnej mapy Z.")
     x, y = origin
     try:
-        height = height_at(surface, x, y)
+        height = 0 if at_reference(surface.reference_xy, origin) else height_at(surface, x, y)
     except ValueError as error:
         touch = surface.samples[0] if surface.samples else {}
-        if at_reference(surface.reference_xy, origin):
-            height = 0
-        elif (x == y == 0 and touch.get("parking") is True
+        if (x == y == 0 and touch.get("parking") is True
               and touch.get("x") == touch.get("y") == 0 and math.isfinite(touch.get("z", math.nan))):
             height = touch["z"]
         else:

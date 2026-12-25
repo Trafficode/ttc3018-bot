@@ -20,13 +20,16 @@ from monitor.cam import implementation_hashes, write_json
 from monitor.compensation import live_offset
 from monitor.library import HASH
 from monitor.pcb_flow import number
-from monitor.isolation import CLEANUP_DEFAULTS, bounded, cleanup_settings, isolation_settings
+from monitor.isolation import bounded, isolation_settings
 from monitor.pcb_progress import require_pad_trim_acceptance
 from monitor.project_bundle import bundle_summary
+from monitor.project_estimate import ProjectEstimates
+from monitor.project_grid import at_reference, require_grid, project_area, WRONG_POINT
 from monitor.profiles import shared_motion
 
-KINDS = ("isolation", "cleanup", "drilling", "outline")
-V_STAGES = ("isolation", "cleanup")
+KINDS = ("isolation", "drilling", "outline")
+V_STAGES = ("isolation", "cleanup")  # Includes archived CAM for readback only.
+JOG_STEPS_MM = (.1, 1, 10, 20)
 ACTIVE = ("running", "paused", "pausing", "draining", "resuming")
 
 
@@ -63,6 +66,7 @@ class PcbProjects:
         self.lock = threading.RLock()
         self.preview_lock = threading.Lock()
         self.previews = {}
+        self.estimates = ProjectEstimates()
         self.workspace_path = self.root / "panel" / "workspace.json"
         self.workspace = self.empty_workspace()
         try:
@@ -72,27 +76,39 @@ class PcbProjects:
         except (OSError, ValueError, TypeError):
             logging.exception("Cannot read the panel selection. Machine recovery is kept separately.")
             self.workspace = self.empty_workspace()
+        self.workspace.pop("edgeMidpoints", None)
+        self.workspace["delivery"] = "sd"
+        # Never round a legacy distance up to a different manual move.
+        manual = self.workspace["manual"]
+        custom = manual.pop("customStep", None)
+        if manual.get("step") == "custom":
+            manual["step"] = custom if custom in JOG_STEPS_MM else None
         # A checkpoint from an older release can predate the shared workspace.
         saved = getattr(cnc, "isolation_recovery", None)
-        if saved and (self.workspace["setupId"] != saved["datum"]["setupId"] or self.workspace["stage"] != saved["stage"]):
+        restored_stage = saved["stage"] if saved and saved["stage"] in KINDS else "isolation"
+        if saved and (self.workspace["setupId"] != saved["datum"]["setupId"] or self.workspace["stage"] != restored_stage):
             setup = saved["datum"]["setupId"]
             flow = saved["program"]["pcb_flow"]
             previous = self.workspace if self.workspace["setupId"] == setup else self.empty_workspace()
             self.workspace = {**previous, "setupId":setup, "packageId":flow["packageId"],
-                              "stage":saved["stage"], "revision":secrets.token_hex(16)}
+                              "stage":restored_stage, "revision":secrets.token_hex(16)}
             try:
                 self.workspace["thicknessMm"] = self.read(setup)["thicknessMm"]
             except (ValueError, KeyError, OSError):
                 pass
             self.save_workspace(self.workspace)
+        # Keep archived stages and the recovery record intact. Only the
+        # selectable preparation stage changes when opening an old workspace.
+        if self.workspace["stage"] == "cleanup":
+            self.save_workspace({**self.workspace, "stage": "isolation", "revision": secrets.token_hex(16)})
 
     @staticmethod
     def empty_workspace():
         return {"revision": secrets.token_hex(16), "setupId": None, "packageId": None,
                 "stage": "isolation", "thicknessMm": None, "profiles": {},
-                "overcutMm": 0, "cleanup": dict(CLEANUP_DEFAULTS),
-                "columns": 5, "rows": 5, "overlap": 0, "edgeMidpoints": False, "delivery": "stream",
-                "manual": {"step": .1, "customStep": None, "feed": 300, "power": 300, "probeDistance": 1}}
+                "overcutMm": 0,
+                "columns": 5, "rows": 5, "overlap": 0, "delivery": "sd",
+                "manual": {"step": .1, "feed": 300, "power": 300, "probeDistance": 1}}
 
     def save_workspace(self, workspace):
         self.workspace_path.parent.mkdir(mode=0o700, exist_ok=True)
@@ -118,8 +134,12 @@ class PcbProjects:
                 raise ValueError("Niespójne ustawienie projektu.")
         except FileNotFoundError:
             previous = {**self.empty_workspace(), "packageId":package_id}
+        previous.pop("edgeMidpoints", None)
+        previous["delivery"] = "sd"
         if previous["setupId"] is None:
             previous["setupId"] = self.create_setup({"packageId":package_id})["id"]
+        if previous.get("stage") == "cleanup":
+            previous["stage"] = "isolation"
         return {**self.empty_workspace(), **previous, "manual":current["manual"]}
 
     def update_workspace(self, payload):
@@ -134,10 +154,13 @@ class PcbProjects:
                     or self.cam.current):
                 raise ValueError("Poczekaj na zakończenie aktywnego etapu.")
             patch = payload.get("changes")
-            fields = {"packageId", "newStock", "closeProject", "stage", "thicknessMm", "overcutMm", "cleanup",
-                      "profileId", "columns", "rows", "overlap", "edgeMidpoints", "delivery", "manual"}
+            fields = {"packageId", "newStock", "closeProject", "stage", "thicknessMm", "overcutMm",
+                      "profileId", "profileStage", "columns", "rows", "delivery", "manual"}
             if not isinstance(patch, dict) or not patch or patch.keys() - fields:
                 raise ValueError("Niepoprawne ustawienia panelu.")
+            if "profileStage" in patch and (set(patch) != {"profileStage", "profileId"}
+                                             or patch["profileStage"] not in KINDS):
+                raise ValueError("Wybierz etap i profil.")
             updated = copy.deepcopy(current)
             if status.get("project_recovery") and "manual" not in patch:
                 raise ValueError("Dokończ zapisany etap lub zamknij zapis wznowienia.")
@@ -145,9 +168,11 @@ class PcbProjects:
                 manual = patch["manual"]
                 if len(patch) != 1 or not isinstance(manual, dict) or not manual or manual.keys() - current["manual"].keys():
                     raise ValueError("Niepoprawne nastawy ręczne.")
-                if "step" in manual and (isinstance(manual["step"], bool) or manual["step"] not in (.1, 1, 10, "custom")):
+                if "step" in manual and (isinstance(manual["step"], bool)
+                                         or manual["step"] not in JOG_STEPS_MM):
                     raise ValueError("Niepoprawny krok.")
-                for key, low, high in (("customStep", .01, 300), ("feed", 1, 300), ("power", 1, 1000), ("probeDistance", .1, 10)):
+                for key, low, high in (("feed", 1, 300), ("power", 1, 1000),
+                                       ("probeDistance", .1, 10)):
                     if key in manual:
                         number(manual, key, low, high)
                 if "power" in manual and not float(manual["power"]).is_integer():
@@ -183,34 +208,32 @@ class PcbProjects:
                 if stage not in KINDS:
                     raise ValueError("Nieznany etap.")
                 if "profileId" in patch:
-                    if stage == "cleanup":
-                        raise ValueError("Czyszczenie wykorzystuje frez ze Ścieżek.")
+                    # The dashboard can change a tool without navigating away
+                    # from the operator's current preparation or recovery step.
+                    stage = patch.get("profileStage", stage)
                     identity = patch["profileId"]
                     choices = (self.cnc.calibration.profiles.status()["profiles"] if stage == "isolation"
                                else self.profiles.status()["profiles"])
                     if not any(row["id"] == identity and row.get("kind", stage) in (stage, "legacy") for row in choices):
                         raise ValueError("Nieznany profil narzędzia.")
                     updated["profiles"][stage] = identity
-                if "cleanup" in patch:
-                    patch = {**patch, "cleanup": cleanup_settings(patch["cleanup"])}
                 if "overcutMm" in patch:
                     bounded(patch["overcutMm"], 0, 1)
                 for key in ("columns", "rows"):
                     if key in patch and (type(patch[key]) is not int or not 3 <= patch[key] <= 11):
                         raise ValueError("Siatka PCB wymaga 3–11 punktów.")
-                if "overlap" in patch and (type(patch["overlap"]) is not int or patch["overlap"] not in (0,50,75)):
-                    raise ValueError("Niepoprawna szerokość izolacji.")
-                if "edgeMidpoints" in patch and type(patch["edgeMidpoints"]) is not bool:
-                    raise ValueError("Niepoprawny plan pomiaru ramy.")
-                if "delivery" in patch and patch["delivery"] not in ("stream", "sd"):
+                if "delivery" in patch and patch["delivery"] != "sd":
                     raise ValueError("Nieobsługiwany sposób wykonania etapu.")
                 if patch.get("thicknessMm") is not None:
                     number(patch, "thicknessMm", .3, 3)
                 if "thicknessMm" in patch and patch["thicknessMm"] != current["thicknessMm"]:
                     if self.read(current["setupId"])["thicknessMm"] is not None:
                         updated["setupId"] = self.create_setup({"packageId": current["packageId"]})["id"]
-                updated.update({k:v for k,v in patch.items() if k != "profileId"})
+                updated.update({k:v for k,v in patch.items() if k not in ("profileId", "profileStage")})
             if updated != current:
+                if any(updated.get(k) != current.get(k) for k in (
+                        "packageId", "setupId", "thicknessMm", "columns", "rows")):
+                    self.cnc.project_grid = None
                 updated["revision"] = secrets.token_hex(16)
                 self.save_workspace(updated)
                 self.cnc.command_revision = secrets.token_hex(16)
@@ -221,6 +244,12 @@ class PcbProjects:
         with self.lock, self.cam.lock, self.cnc.lock:
             if operation == "session":
                 return self.update_workspace(payload)
+            if payload.get("stage") == "cleanup" or "cleanup" in payload or "reuseMapId" in payload:
+                raise ValueError("Nieobsługiwany etap projektu PCB.")
+            if (operation in ("measure", "execute") and self.workspace.get("setupId")
+                    and self.workspace["setupId"] == payload.get("setupId")
+                    and payload.get("stage") != self.workspace["stage"]):
+                raise ValueError("Projekt lub etap zmienił się na innym panelu.")
             if "workspace_revision" in payload or getattr(self.cnc, "transport", None) == "wifi":
                 selected = self.workspace
                 if (payload.get("workspace_revision") != selected["revision"]
@@ -262,22 +291,32 @@ class PcbProjects:
             return copy.deepcopy(geometry)
 
     def execute(self, payload, measure_only=False):
-        """Capture one explicit approval; CAM wait never grants fresh approval."""
+        """PCB production always requires the separate SD start approval."""
+        if measure_only:
+            if "delivery" in payload:
+                raise ValueError("Sam pomiar nie uruchamia obróbki.")
+        elif payload.get("delivery", "sd") != "sd":
+            raise ValueError("Obróbka PCB jest dostępna wyłącznie z karty SD.")
+        return self._reserve_cycle(payload, measure_only, None if measure_only else "sd")
+
+    def _reserve_cycle(self, payload, measure_only, delivery):
+        """Capture one explicit approval before asynchronous CAM preparation."""
         with self.lock, self.cam.lock, self.cnc.lock:
             run = self.read(payload.get("setupId"))
             stage = payload.get("stage")
             if stage not in KINDS or payload.get("confirmed") is not True or payload.get("fixed_probe") is not True:
                 raise ValueError("Potwierdź etap, narzędzie i stałe podłączenie sondy.")
+            mechanical = stage in ("drilling", "outline")
+            if mechanical and (measure_only or payload.get("edgeMidpoints") or payload.get("forProject")):
+                raise ValueError("Mapę Z można mierzyć wyłącznie w etapie Ścieżki.")
+            shared = stage == "isolation" and (not measure_only or payload.get("forProject") is True)
             status = self.cnc.status()
-            delivery = payload.get("delivery", "stream")
-            if delivery not in ("stream", "sd") or (delivery == "sd" and measure_only):
-                raise ValueError("Nieobsługiwany sposób wykonania etapu.")
             if delivery == "sd" and status.get("transport") != "wifi":
                 raise ValueError("Tryb SD wymaga połączenia Wi-Fi ze sterownikiem.")
             if status.get("project_history_error"):
                 raise ValueError(status["project_history_error"])
             if status.get("project_recovery"):
-                raise ValueError("Otwórz zapisany etap, aby wznowić obróbkę lub zmierzyć Z do wznowienia.")
+                raise ValueError("Otwórz zapisany etap, aby wznowić obróbkę.")
             if not status.get("connected") or not status.get("fresh") or status.get("state") != "Idle" or status.get("job", {}).get("state") in ACTIVE or status.get("z_probe", {}).get("active") or status.get("calibration", {}).get("job", {}).get("state") in ACTIVE:
                 raise ValueError("Wykonanie etapu wymaga bezczynnej frezarki.")
             datum = status.get("project_datum") or {}
@@ -294,7 +333,12 @@ class PcbProjects:
                     raise ValueError("Rozpocznij pomiar z aktualnego panelu i potwierdź prześwit po wymianie narzędzia.")
             elif "tool_change_id" in payload:
                 raise ValueError("Pozycja wymiany zmieniła się. Potwierdź start etapu ponownie.")
-            reference = datum.get("referenceXY") if delivery == "stream" else None
+            if mechanical:
+                require_grid(self.cnc, run["id"], run["packageId"], payload.get("thicknessMm"),
+                             payload.get("baseMapId"))
+            if (mechanical or shared) and not at_reference(position):
+                raise ValueError(WRONG_POINT)
+            reference = datum.get("referenceXY")
             if not measure_only and reference and any(
                 abs(a-b) > .01 for a, b in zip(status["position"][:2], reference)
             ):
@@ -305,17 +349,19 @@ class PcbProjects:
             if probe_settings.get("error") or ("probe_settings_revision" in payload and
                 payload["probe_settings_revision"] != probe_settings.get("revision")):
                 raise ValueError("Sprawdź ustawienia sondowania i potwierdź etap ponownie.")
+            if shared and measure_only:
+                number(payload, "thicknessMm", .3, 3)
+                if run["thicknessMm"] is not None and payload["thicknessMm"] != run["thicknessMm"]:
+                    raise ValueError("Grubość laminatu zmieniła się.")
             if not measure_only:
                 number(payload, "thicknessMm", .3, 3)
-                if stage in V_STAGES:
-                    isolation_settings(payload)
-                if stage == "cleanup":
-                    cleanup_settings(payload.get("cleanup"))
-                    self.require_cleanup(run, payload, status)
+                if stage == "isolation":
+                    self.isolation_request(payload)
             result = self.cnc.project_cycle.reserve(run["id"], stage, datum["id"], position, measure_only,
-                auto_resume=delivery == "stream" and not measure_only and stage == "isolation"
-                and status.get("transport") == "wifi" and probe_settings.get("tcp_auto_resume") is True,
                 delivery=delivery)
+            self.cnc.project_cycle.record.update(packageId=run["packageId"],
+                thicknessMm=payload.get("thicknessMm"), baseMapId=payload.get("baseMapId") if mechanical else None,
+                buildGrid=shared)
             request = {**copy.deepcopy(payload), "packageId": run["packageId"]}
             thread = threading.Thread(target=self._execute, args=(request, result["cycle"]["id"]), daemon=True)
             thread.start()
@@ -337,28 +383,23 @@ class PcbProjects:
                         raise ValueError("Pozycja, połączenie lub zero X/Y zmieniły się przed wykonaniem.")
                     run = self.read(payload["setupId"])
                     stage = payload["stage"]
-                    if cycle.record["measureOnly"]:
+                    if stage == "isolation" and "gridArea" not in cycle.record:
                         package = self.library.get(run["packageId"])
                         cad = next(file for file in package["files"] if file["kind"] == "cad")
                         _, data = self.library.file(package["id"], cad["name"])
                         box = bundle_summary(data, package["project"]).get("boundsMm")
                         if not box:
                             raise ValueError("Brak obszaru pomiaru PCB.")
-                        diameter = 0
-                        if stage == "outline":
-                            selected = self.profiles.get(payload.get("profileId"))
-                            if selected["fingerprint"] != payload.get("fingerprint"):
-                                raise ValueError("Profil narzędzia zmienił się. Sprawdź obszar pomiaru.")
-                            diameter = selected["values"]["millDiameterMm"]
-                        bounds = {"X": [0, box[2]-box[0]], "Y": [0, box[3]-box[1]]}
-                        cycle.record["phase"] = "loading"
-                        cycle.begin_probe(self.cnc, payload, bounds,
-                                          diameter=diameter)
-                        return
+                        board = [0, 0, box[2]-box[0], box[3]-box[1]]
+                        cycle.record["gridArea"] = project_area(board)
+                        if cycle.record["measureOnly"]:
+                            bounds = {"X": [0, board[2]], "Y": [0, board[3]]}
+                            cycle.record["phase"] = "loading"
+                            cycle.begin_probe(self.cnc, payload, bounds)
+                            return
                     current = self.state(run).get("stageStates", {}).get(stage, {})
-                    isolation_changed = stage in V_STAGES and (
-                        isolation_settings(current) != isolation_settings(payload)
-                        or stage == "cleanup" and current.get("cleanup") != payload.get("cleanup"))
+                    isolation_changed = (stage == "isolation" and
+                                         isolation_settings(current) != isolation_settings(payload))
                     if current.get("done") and not isolation_changed:
                         raise ValueError("Etap jest już wykonany. Wybierz następny etap.")
                     if not current or isolation_changed or current.get("stale") or current.get("state") in ("failed", "blocked", "interrupted") or current.get("profile", {}).get("fingerprint") != payload.get("fingerprint"):
@@ -376,7 +417,7 @@ class PcbProjects:
                             return
                         cycle.record["phase"] = "loading"
                         self.load({**payload, "confirmedTool": True}, cycle=True)
-                        if cycle.record.get("delivery") == "sd" and stage in V_STAGES:
+                        if cycle.record.get("delivery") == "sd" and stage == "isolation":
                             if "v_outline_start" in self.cnc.jobs.program:
                                 raise ValueError("Tryb SD wymaga oddzielnego etapu Obrys. Wyłącz obrys frezem V w Ścieżkach.")
                             shared_motion(self.cnc.calibration.profiles.active)
@@ -462,11 +503,11 @@ class PcbProjects:
                         and not progress.get("requiresReload"))
                     stage["loaded"] = stage["loaded"] and result["xyReady"] and (
                         (status.get("job", {}).get("pcb_flow") or {}).get("datumId") == datum.get("id"))
-                    stage["zReady"] = stage["loaded"] and status.get(
-                        "connected") and status.get("fresh") and (
-                        self.cnc.probe.completed_job_id == self.cnc.jobs.job_id
-                        if kind == "drilling" else self.cnc.surface.valid and
-                        self.cnc.surface.job_id == self.cnc.jobs.job_id)
+                    stage["zReady"] = bool(stage["loaded"] and status.get(
+                        "connected") and status.get("fresh") and self.cnc.surface.valid and
+                        self.cnc.surface.job_id == self.cnc.jobs.job_id and
+                        (kind in V_STAGES or (status.get("project_grid") and
+                         self.cnc.surface.inherited is self.cnc.project_grid)))
                 stages[kind] = stage
             except (OSError, ValueError, KeyError) as error:
                 stages[kind] = {"camId": identity, "state": "stale",
@@ -502,32 +543,15 @@ class PcbProjects:
             write_json(self.filename(run["id"]), run)
             return self.state(run)
 
-    def require_cleanup(self, run, payload, status):
-        source = run["stages"].get("isolation")
-        identity = run["stages"].get("cleanup")
-        if not source or not identity:
-            raise ValueError("Najpierw oblicz i sprawdź podgląd czyszczenia.")
-        item = self.cam.get(identity)
-        if (item.get("state") != "ready" or item.get("baseCamId") != source
-                or item.get("cleanup") != cleanup_settings(payload.get("cleanup"))
-                or isolation_settings(item) != isolation_settings(payload)
-                or item["profile"]["fingerprint"] != payload.get("fingerprint")
-                or payload.get("cleanupCamId") != identity):
-            raise ValueError("Sprawdź aktualny podgląd czyszczenia.")
-        evidence = self.progress.read(source, status)
-        datum = status.get("project_datum") or {}
-        if (evidence["completed"] != [0] or not evidence.get("xyOffset")
-                or datum.get("setupId") != run["id"] or not datum.get("offset")
-                or any(abs(a-b) > .002 for a, b in zip(evidence["xyOffset"], datum["offset"]))):
-            raise ValueError("Najpierw wykonaj Ścieżki na tym PCB z tym samym zerem X/Y.")
-        for kind in ("drilling", "outline"):
-            if kind in run["stages"]:
-                progress = self.progress.read(run["stages"][kind], status)
-                if progress["completed"] or progress.get("loaded"):
-                    raise ValueError("Czyszczenie wykonaj przed wierceniem i wycinaniem.")
-        if "reuseMapId" in payload:
-            check_cleanup_map(status, item, source, payload["reuseMapId"])
-        return source
+    def isolation_request(self, payload, profile=None):
+        settings = isolation_settings(payload)
+        if profile is None:
+            profile = next((p for p in self.cnc.calibration.profiles.status()["profiles"]
+                            if p["id"] == payload.get("profileId")), {})
+        overlap = profile.get("isolation_overlap_percent")
+        if overlap is not None and settings["isolationOverlapPercent"] != overlap:
+            raise ValueError("Szerokość izolacji jest niezgodna z profilem frezu V.")
+        return settings
 
     def prepare(self, payload, *, cycle=False):
         """Compute stages without disconnecting an idle controller."""
@@ -550,8 +574,7 @@ class PcbProjects:
             if len(cad) != 1:
                 raise ValueError("Projekt musi zawierać jedną paczkę PCB.")
             record, data = self.library.file(package["id"], cad[0]["name"])
-            operation = "isolation" if kind == "cleanup" else kind
-            capability = bundle_summary(data, package["project"])["stages"][operation]
+            capability = bundle_summary(data, package["project"])["stages"][kind]
             if not capability["available"]:
                 raise ValueError(capability.get("reason") or
                                  "Brak danych etapu.")
@@ -573,27 +596,20 @@ class PcbProjects:
             request = {"packageId": package["id"], "name": record["name"],
                        "confirmedDatum": True, "profileFingerprint":
                            payload.get("fingerprint")}
-            extra = {}
-            if kind == "cleanup":
-                source = run["stages"].get("isolation")
-                if not source or self.cam.get(source).get("state") != "ready":
-                    raise ValueError("Najpierw oblicz Ścieżki.")
-                request.update(isolation_settings(payload), cleanup=cleanup_settings(payload.get("cleanup")))
-                extra["cleanup_source"] = source
-            elif kind == "isolation":
+            if kind == "isolation":
                 request["allowPadTrim"] = True
-                request.update(isolation_settings(payload))
-            selection = {} if kind in V_STAGES else {kind: {
+                request.update(self.isolation_request(payload, profile))
+            selection = {} if kind == "isolation" else {kind: {
                 "id": payload.get("profileId"),
                 "fingerprint": payload.get("fingerprint")}}
             snapshot, workflow, clearance = self.profiles.resolve({
-                "operations": [operation], "processProfiles": selection,
+                "operations": [kind], "processProfiles": selection,
                 "material": {"thicknessMm": thickness,
                     "confirmedThroughCut": payload.get(
                         "confirmedThroughCut") is True},
                 "clearanceMm": 3, "confirmedSetup": True}, profile)
             request.update(workflow=workflow, clearanceMm=clearance)
-            item = self.cam.start(request, profile, snapshot, **extra)
+            item = self.cam.start(request, profile, snapshot)
             run["stages"][kind] = item["id"]
             write_json(self.filename(run["id"]), run)
             return self.state(run)
@@ -628,6 +644,7 @@ class PcbProjects:
             # Clear previous evidence before touching the controller; failures
             # must never leave an earlier confirmation usable.
             self.cnc.project_datum = None
+            self.cnc.project_grid = None
             self.cnc.surface.invalidate("Potwierdzono nowe ustawienie X/Y.")
             self.cnc.probe.completed_job_id = None
             if payload["mode"] == "set":
@@ -645,7 +662,7 @@ class PcbProjects:
                 raise ValueError("Etap PCB jest aktywny.")
             run = self.read(payload.get("setupId"))
             kind = payload.get("stage")
-            if kind not in run["stages"]:
+            if kind not in KINDS or kind not in run["stages"]:
                 raise ValueError("Etap nie został przygotowany.")
             if payload.get("confirmedTool") is not True:
                 raise ValueError("Potwierdź zamontowane narzędzie.")
@@ -657,13 +674,6 @@ class PcbProjects:
             ):
                 raise ValueError("Przygotowanie narzędzia wymaga stanu Idle.")
             item = self.cam.get(run["stages"][kind])
-            extra = {}
-            if kind == "cleanup":
-                extra["cleanup_source"] = self.require_cleanup(run, payload, status)
-                if "reuseMapId" in payload:
-                    if not cycle:
-                        raise ValueError("Potwierdź użycie mapy przy starcie czyszczenia.")
-                    extra["reuse_map"] = payload["reuseMapId"]
             if kind == "isolation" and any(
                 key in payload for key in ("isolationPasses", "isolationOverlapPercent", "overcutMm")
             ):
@@ -699,13 +709,13 @@ class PcbProjects:
                     "failed", "stopped", "completed")
             ):
                 return self.state(run)
-            if kind in V_STAGES and not extra.get("reuse_map"):
+            if kind == "isolation":
                 self.cnc.action("profile_select", {
                     "profile_id": item["profile"]["id"]})
             self.progress.load(item["id"], {"index": len(progress["completed"]),
                 "confirmedTool": True, "confirmedReference": True,
                 "acceptedPadTrim": payload.get("acceptedPadTrim")}, self.cnc,
-                xy_offset=offset, **extra)
+                xy_offset=offset)
             self.cnc.jobs.program["pcb_flow"].update(
                 projectSetupId=run["id"], packageId=run["packageId"], datumId=datum["id"])
             run["xyOffset"] = offset

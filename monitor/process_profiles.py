@@ -17,6 +17,7 @@ from monitor.pcb_flow import (
     validate_tool_values,
 )
 from monitor.profiles import fingerprint
+from monitor.probe_settings import mechanical_travel
 
 
 class ProcessProfiles:
@@ -99,7 +100,7 @@ class ProcessProfiles:
             raise ValueError("Wybierz zapisany profil obróbki PCB.")
         return copy.deepcopy(profile)
 
-    def save(self, payload, isolation):
+    def save(self, payload, isolation, *, select=True):
         """Save reviewed tool values; only legacy recipes bind V calibration."""
         with self.lock:
             name = payload.get("name")
@@ -138,8 +139,10 @@ class ProcessProfiles:
             replacement = [value for value in self.data["profiles"]
                            if value["id"] != profile["id"]] + [profile]
             old = copy.deepcopy(self.data)
-            self.data.update(profiles=replacement, active=profile["id"])
-            if kind != "legacy":
+            self.data["profiles"] = replacement
+            if select:
+                self.data["active"] = profile["id"]
+            if select and kind != "legacy":
                 active = dict(self.data.get("activeByKind", {}))
                 active[kind] = profile["id"]
                 self.data["activeByKind"] = active
@@ -198,6 +201,17 @@ class ProcessProfiles:
                 self.data = old
                 raise
             return self.status()
+
+    def mechanical_travel(self, snapshot, kind):
+        """Only resolve a stored, unchanged tool, never motion sent in an NC file."""
+        self.assert_snapshot(snapshot)
+        ref = snapshot["profiles"].get(kind) if snapshot.get("kind") == "selection" else snapshot
+        if not ref:
+            raise ValueError("Brak profilu dla wybranej operacji.")
+        current = self.get(ref["id"])
+        if current["fingerprint"] != ref["fingerprint"]:
+            raise ValueError("Profil narzędzia zmienił się. Przelicz CAM.")
+        return mechanical_travel(current["values"], kind) if current.get("kind") == kind else None
 
     def assert_snapshot(self, snapshot):
         """Changed recipes require recalculation, not silent NC adaptation."""

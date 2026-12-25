@@ -66,12 +66,10 @@ in Wi-Fi station mode. The panel defaults to `192.168.1.20:23` (raw GRBL
 over TCP). Keep that endpoint on the private local network. The browser
 continues to reach the Pi through Tailscale.
 
-Open **Połącz**, choose Wi-Fi or USB, and confirm. USB remains available
-as an explicit option. The service opens one link at a time. A lost link
-ends streaming and invalidates the live work position. Station settings
-control automatic TCP reconnect and resume. Resume uses a verified checkpoint
-for trace isolation with the original work offsets and height map. Initial
-acceptance covers status and position with the machine stationary.
+Open **Połącz** and choose Wi-Fi for PCB production from SD. USB remains
+available for manual controls and diagnostics. The service opens one link
+at a time. Reconnection restores status only. It never authorizes a cut or
+resumes an old stream. Verify position and offsets before proceeding.
 
 ## Persistent, read-only CNC diagnostics
 
@@ -116,28 +114,60 @@ confirmation of machine inactivity and readiness.
 
 ## Workstation probe settings
 
-The gear button opens **Ustawienia stanowiska**. The saved values are the
-maximum Z search travel (0.1–10 mm, default 10 mm), probe Z feed (10–60 mm/min,
-default 20 mm/min), XY travel clearance (1–10 mm, default 3 mm) and XY travel
-feed (25–300 mm/min, default 100 mm/min). Settings apply across browsers and
-are stored in `~/.local/share/bark-beetle/probe-settings.json`.
-The panel creates this file on the first save; no manual installation is
-required. Saving requires a free workstation and issues no machine commands.
+The gear button opens **Ustawienia stanowiska**. Project probing uses four
+settings shared by all browsers.
 
-The distance acts as a ceiling for the first Z search, including profile
-tests. Surface-grid descents and explicitly shorter manual moves have their
-own shorter limits. The
-grid’s XY travel uses the saved clearance above reference Z, followed by a
-vertical approach to 1 mm and a probe of up to 1.4 mm. The contact depth
-uses the measured reference. Check clamps and copper flatness before starting.
+| Setting | Range | Default |
+| --- | --- | --- |
+| Limit pierwszego zjazdu | 0.1–10 mm | 10 mm |
+| Posuw sondowania Z | 10–60 mm/min | 20 mm/min |
+| Wysokość przejazdu | 0.5–1.2 mm | 1 mm |
+| Podnoszenie Z i ruch XY | 25–300 mm/min | 100 mm/min |
 
-All automatic XY transfers use the shared travel feed and clearance. This
-includes probing, profile tests, drilling, isolation, board outlines and
-uploaded NC. An uploaded NC can require a higher travel plane. XY rapid
+**Zaawansowane** contains the isolation Z compensation tolerances. The
+first save creates `~/.local/share/bark-beetle/probe-settings.json`.
+Saving requires a free workstation and sends no machine commands. An older
+station inherits its XY rate for probing. Its original parking and profile
+fallback settings are preserved.
+
+Position the tool above the reference on intact copper. The first G38.3
+search uses the reference limit. For each grid point the panel first lifts
+to the last contact height plus the selected gap. The reference counts as
+zero. Both lift and XY use the selected travel rate. The whole search from
+there uses G38.3 at the probing feed. Each grid descent stops at most 1.4 mm
+below the actual start, 0.4 mm below the last contact or 1 mm below the
+reference, whichever comes first. A 1 mm gap allows up to 0.4 mm of local
+drop. A 1.2 mm gap allows up to 0.2 mm. A missing contact ends the cycle.
+
+Check flatness, clamps and wire clearance along the entire path. An unknown
+rise between samples can exceed the gap even within the ±1 mm envelope.
+The panel rejects offsets outside that envelope, contacts within 0.2 mm
+of the start and a reported probe contact during XY. These checks cannot
+predict a ridge between points. Only isolation measures the grid. Each new
+drill diameter and the outline tool touch the original reference once.
+
+### Machining travel
+
+Choose retract, approach and machining feeds in the saved tool profile.
+The map gap and shared probe travel feed do not change these parameters.
+
+XY travel stays above the highest sampled point. After XY reaches each
+contour, a controlled vertical feed ends at the interpolated local copper
+height plus the chosen margin. The next move uses the original profile
+plunge and depth. The planner handles the speed transition. When the
+requested Z rate is at or below plunge, the whole descent uses plunge.
+This option requires a valid complete map. Existing project checks block
+execution with stale data or a changed work offset. Check clearance over
+clamps and allow for residual mapping and machine errors. An example
+threshold is not a measured accuracy guarantee. Neither these Z settings
+nor the preview change probing, calibration, standalone NC or drilling.
+
+The reference search limit also caps profile tests. Manual probes can have
+shorter limits. Existing parking and calibration travel settings remain
+independent of project mapping. XY rapid
 blocks that also specify Z are split so the lift occurs before XY movement.
 Pure Z moves and cutting ramps retain their purpose and feeds. With a map,
-the travel plane clears the highest measured surface. Point-probed drilling
-adds the recipe’s surface-height budget. Manual jog remains direct axis
+the travel plane clears the highest measured surface. Manual jog remains direct axis
 positioning, with Z chosen by the operator.
 
 A change to workstation settings invalidates completed Z preparation and

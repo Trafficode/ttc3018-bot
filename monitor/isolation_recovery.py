@@ -35,6 +35,16 @@ def track_checkpoints(source, execution):
                               if execution["lines"][i].get("park_entry")), None)
         previous_end = track["to"]
         safe = execution["lines"][track["to"]]["code"]
+        rates = execution.get("isolation_rapid_z")
+        rate = next((v for v in (rates if isinstance(rates, list) else [rates])
+                     if v and safe.endswith(f"F{v}")), None)
+        if rate and safe.startswith("G1Z") and safe.endswith(f"F{rate}"):
+            # A restart must begin with a positive G0 clearance. Keep the
+            # actual controlled retract in the preceding track's stream.
+            height = float(safe[3:].removesuffix(f"F{rate}"))
+            if height <= 0:
+                return []
+            safe = f"G0Z{height:.4f}"
         if not safe.startswith("G0Z"):
             return []
         track["clearance"] = safe
@@ -67,8 +77,11 @@ def checkpoint_execution(execution, tracks, first=0):
             if motion:
                 prefix.insert(0, {"code": "G4P0.001", "source_line": track["first"],
                                   "pass_motion": motion})
-        parse_program(execution["name"], "\n".join(
-            [*codes, *(line["code"] for line in lines[begin:])]))
+        parse_program(
+            execution["name"],
+            "\n".join([*codes, *(line["code"] for line in lines[begin:])]),
+            generated_z_feed=execution.get("isolation_rapid_z"),
+        )
     stream = prefix
     checkpoints = {track["to"]: index+1 for index, track in enumerate(tracks)}
     for index in range(begin, len(lines)):

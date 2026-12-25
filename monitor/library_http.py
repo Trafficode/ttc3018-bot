@@ -38,14 +38,16 @@ def library_request(handler):
 
     bearer = handler.headers.get("Authorization", "")
     configured = integration_token()
-    importing = (handler.command == "POST"
-                 and path == "/api/library/packages")
+    if path == "/api/library/profiles" or path.startswith("/api/library/profiles/"):
+        respond(410, {"error": "Profile są przechowywane lokalnie. Import jest wyłączony."})
+        return True
+    importing = handler.command == "POST" and path == "/api/library/packages"
     if importing:
-        allowed = bool(configured) and secrets.compare_digest(
+        allowed = bool(configured) and bearer.isascii() and configured.isascii() and secrets.compare_digest(
             bearer, "Bearer " + configured)
     else:
         supplied = handler.headers.get("X-PiloMill-Token", "")
-        allowed = secrets.compare_digest(
+        allowed = bool(supplied) and supplied.isascii() and secrets.compare_digest(
             supplied, handler.server.control_token)
     if not allowed:
         respond(403, {"error": "Brak uprawnienia do kolekcji."})
@@ -54,12 +56,11 @@ def library_request(handler):
         library = handler.server.library
         if handler.command == "GET" and path == "/api/library":
             respond(200, {"packages": library.list()})
-        elif importing or (handler.command == "POST"
-                           and path == "/api/library/select"):
+        elif importing or (handler.command == "POST" and path == "/api/library/select"):
             if not importing:
                 origin = urlsplit(handler.headers.get("Origin", ""))
                 if origin.netloc != handler.headers.get("Host"):
-                    raise ValueError("Wybór pliku wymaga tej samej strony.")
+                    raise ValueError("Operacja wymaga tej samej strony.")
             size = int(handler.headers.get("Content-Length", "0"))
             limit = MAX_REQUEST if importing else 2048
             if not 1 <= size <= limit:

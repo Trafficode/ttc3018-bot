@@ -1,32 +1,19 @@
 .compact .tool-editor {
   display: grid;
-  gap: 18px;
+  gap: 12px;
   min-width: 0;
+  max-width: none;
   width: 100%;
   container-type: inline-size;
 }
-.tool-editor section, .tool-review, .tool-delete {
-  min-width: 0;
+.compact .profile-hub .tool-editor .cut-page-select { margin: 0; }
+.tool-editor section[hidden] { display: none; }
+.tool-editor section, .tool-review { min-width: 0; }
+.tool-editor .tool-release, .tool-review {
   border-top: 1px solid var(--border);
-  padding-top: 12px;
+  padding-top: 9px;
 }
-.compact .tool-editor .tool-name {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  min-width: 0;
-  color: var(--ink);
-  font-weight: 600;
-}
-.compact .tool-editor .tool-name input {
-  width: 100%;
-  min-width: 0;
-  margin: 0;
-  padding-inline: 12px;
-  font-size: 16px;
-  font-weight: normal;
-}
-.tool-section-title, .tool-actions, .tool-delete {
+.tool-section-title {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -46,6 +33,10 @@
   margin-top: 6px;
 }
 .drilling-fields > :first-child, .release-fields > :first-child { grid-column: 1/-1; }
+.compact .tool-editor .mechanical-travel-fields .app-select > label {
+  display: flex; align-items: end; min-height: 34px; margin: 0;
+  line-height: 1.25; color: var(--ink); font-size: 13px;
+}
 .release-fields > :nth-child(2):last-child { grid-column: 1/-1; }
 .compact .tool-editor .parameter-field,
 .compact .tool-editor .app-select {
@@ -80,26 +71,24 @@
 .compact .tool-editor .pcb-help { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 9px 0 0; }
 .compact .tool-editor .cam-confirm { margin: 0; min-height: 44px; align-items: center; font-size: 14px; cursor: pointer; }
 .compact .tool-editor .cam-confirm input { width: 20px; height: 20px; min-height: 20px; margin: 0; accent-color: var(--accent); }
-.tool-actions { justify-content: flex-end; margin-top: 12px; }
-.compact .tool-actions button { min-height: 44px; flex: 1; }
-.tool-delete { justify-content: center; }
-.compact .tool-delete .profile-delete-trigger { background: transparent; border-color: transparent; font-size: 14px; }
+.tool-review .profile-form-actions { margin-top: 8px; }
+@container (max-width: 285px) {
+  .tool-fields.mechanical-travel-fields { grid-template-columns: minmax(0,1fr); }
+  .compact .tool-editor .mechanical-travel-fields .app-select > label { min-height: 22px; }
+}
 @container (min-width: 540px) {
   .tool-fields { grid-template-columns: repeat(3,minmax(0,1fr)); }
-  .outline-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .outline-fields, .mechanical-travel-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .drilling-fields > :first-child, .release-fields > :first-child,
   .release-fields > :nth-child(2):last-child { grid-column: auto; }
-  .compact .tool-actions button { flex: 0 0 auto; min-width: 120px; }
-  .tool-delete { justify-content: flex-start; }
 }
 @container (min-width: 720px) {
-  .outline-fields { grid-template-columns: repeat(4,minmax(0,1fr)); }
+  .outline-fields, .mechanical-travel-fields { grid-template-columns: repeat(4,minmax(0,1fr)); }
 }
-.mobile-panel .tool-editor { gap: 14px; padding-bottom: max(10px,env(safe-area-inset-bottom)); }
+.mobile-panel .tool-editor { padding-bottom: max(10px,env(safe-area-inset-bottom)); }
 .mobile-panel .tool-fields { gap: 6px 12px; }
 .mobile-panel .tool-editor .info-button { min-width: 32px; min-height: 32px; }
 .mobile-panel .tool-editor .field-caption label { font-size: 13px; }
-.mobile-panel .tool-editor .tool-actions { display: grid; grid-template-columns: 2fr 3fr; }
 .mobile-panel .tool-editor .app-select > select, .mobile-panel .tool-editor input:not([type=checkbox]) { font-size: 16px; }
 @media (max-width: 365px) {
   .tool-section-title { flex-wrap: wrap; gap: 2px; }

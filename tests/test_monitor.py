@@ -73,7 +73,8 @@ class StatusTests(unittest.TestCase):
 
 class UsbPresenceTests(unittest.TestCase):
     def test_udev_counts_quick_loss_and_return_without_sampling(self):
-        path = "/dev/serial/by-id/cnc"
+        # Match the native Path spelling used by the offline observer.
+        path = Path("/dev/serial/by-id/cnc")
         usb = UsbPresence(path)
         with self.assertLogs(level="INFO"):
             usb._event(f"ACTION=add\nDEVPATH=/devices/a\nDEVLINKS={path}", 0)

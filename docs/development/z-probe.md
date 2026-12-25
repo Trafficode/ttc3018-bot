@@ -1,8 +1,13 @@
 # Probe input and automatic Z zero
 
 The topbar shows the current logical PROBE input reported by GRBL, the machine
-controller firmware. Green **STYK** means triggered, gray **BRAK STYKU** means
-not triggered, and amber **BRAK ODCZYTU** means disconnected, stale or unknown.
+controller firmware. The **Sonda** label is visible on mobile and desktop.
+The solid green circle means triggered. A hollow white circle means released.
+A gray circle with a minus means disconnected, stale or unknown. The icon
+and label share the action row centerline. In the mobile profile editor they
+align with the station icon and status text above. The full reading is
+available to screen readers, in the desktop tooltip and in the mobile
+station details.
 It is a digital contact indication, not a voltage measurement or proof that the
 probe wire is connected. A fresh GRBL report without `Pn:P` means not triggered.
 The operator can check the wiring with this indicator at any time.
@@ -18,8 +23,8 @@ together for at least one second when testing.
    S to exposed copper. Leave 5V unused. Keep the spindle switched off.
 2. Power on, then explicitly connect CNC in the panel. Opening serial may reset
    the controller; do not do this during machining.
-3. Touch the clips together until STYK appears, then separate them and verify
-   BRAK STYKU when checking the wiring. The start dialog reminds the operator
+3. Touch the clips together until **Sonda** turns green, then separate them
+   and verify the white ring returns. The start dialog reminds the operator
    to check the contact. No history of a manual short is required.
 4. Position the tool close above copper and make sure a 1 mm upward retract
    above the contact surface is clear. Use no separate touch plate or paper.

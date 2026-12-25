@@ -269,36 +269,13 @@ body:has(.mobile-panel) {
 .mobile-panel .info-sheet-content .hint,
 .mobile-panel .info-sheet-content .service-hint,
 .mobile-panel .info-sheet-content .project-hint { font-size: inherit; margin: 0; }
-.stage-detail-menu {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-}
-.mobile-panel .stage-detail-menu .mobile-row {
-  min-height: 56px;
-  padding: 8px 12px;
-}
-.mobile-panel .stage-detail-menu .mobile-row:last-child { border-bottom: 0; }
-.mobile-panel .stage-detail-menu .mobile-row:focus-visible { outline-offset: -3px; }
-.stage-detail-menu .mobile-row-copy {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
-}
-.mobile-panel .stage-detail-menu .mobile-row-value {
-  margin: 0;
-  text-align: left;
-}
 .stage-detail-record {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 9px;
 }
 .stage-detail-record > .text-button { justify-self: start; }
-.stage-detail-record .app-select,
-.stage-detail-record .project-hint,
-.stage-detail-record .project-tool { margin-block: 0; }
-.stage-detail-record .isolation-pass-settings { padding: 0; border: 0; }
+.stage-detail-record .project-hint { margin-block: 0; }
 .stage-section-line {
   display: flex;
   align-items: center;
@@ -318,13 +295,10 @@ body:has(.mobile-panel) {
 .mobile-panel .mobile-sheet-body .expand-camera { display: none; }
 
 .mobile-panel .mobile-move {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: clamp(2px, 1.4dvh, 12px) 10px;
 }
-.mobile-move > :not(.mobile-sheet) { grid-column: 1 / -1; }
-.mobile-move-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
-.mobile-panel .mobile-move-heading h2 { margin: 0; }
+.move-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
+.mobile-panel .move-heading h2 { margin: 0; }
 .mobile-panel #cancel-jog { width: auto; min-height: 44px; padding: 4px 10px; font-size: 12px; }
 .mobile-panel .mobile-move .positions { border: 1px solid var(--border); border-radius: 8px; padding: 6px 3px 8px; }
 .mobile-move .positions > p { text-align: center; margin: 0 0 4px; }
@@ -485,8 +459,6 @@ body:has(.mobile-panel) {
 
 @media (max-height: 740px) {
   .mobile-panel .mobile-move { row-gap: 4px; }
-  .mobile-panel .mobile-move > .mobile-row:not(:last-of-type) { grid-column: auto; }
-  .mobile-panel .mobile-move > .mobile-row:not(:last-of-type) .mobile-row-value { display: none; }
 }
 @media (max-height: 620px) {
   .mobile-panel .topbar { min-height: 58px; }

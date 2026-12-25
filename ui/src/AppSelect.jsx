@@ -3,7 +3,7 @@ import {IconCheck,IconChevronDown} from '@tabler/icons-preact';
 import './retention-select.css';
 
 export function AppSelect({id,label,labelledBy,value,options,onChange,
-  disabled=false,placeholder='Wybierz…'}) {
+  disabled=false,placeholder='Wybierz…',confirmSelection=false}) {
   const root=useRef(),trigger=useRef(),menu=useRef();
   const [open,setOpen]=useState(false),[active,setActive]=useState(0);
   const [position,setPosition]=useState({});
@@ -37,7 +37,7 @@ export function AppSelect({id,label,labelledBy,value,options,onChange,
     if(!option||unavailable)return;
     setOpen(false);
     trigger.current.focus({preventScroll:true});
-    if(index!==selected)onChange(option.value);
+    if(index!==selected||confirmSelection)onChange(option.value);
   }
 
   function keyDown(event) {
@@ -72,8 +72,17 @@ export function AppSelect({id,label,labelledBy,value,options,onChange,
   useEffect(()=>{
     if(!open)return;
     const outside=event=>{if(!root.current?.contains(event.target))setOpen(false);};
-    const scroll=event=>{if(!menu.current?.contains(event.target))setOpen(false);};
-    const close=()=>setOpen(false);
+    // Background panels can scroll when a status report arrives. Only a
+    // change in this control's position should dismiss its anchored list.
+    const anchor=trigger.current.getBoundingClientRect();
+    const viewport=window.visualViewport;
+    const width=viewport?.width??innerWidth,height=viewport?.height??innerHeight;
+    const close=()=>{
+      const rect=trigger.current?.getBoundingClientRect();
+      if(!rect||Math.abs(rect.top-anchor.top)>1||Math.abs(rect.left-anchor.left)>1||
+          Math.abs((viewport?.width??innerWidth)-width)>1||Math.abs((viewport?.height??innerHeight)-height)>1)setOpen(false);
+    };
+    const scroll=event=>{if(!menu.current?.contains(event.target))close();};
     document.addEventListener('pointerdown',outside);
     window.addEventListener('scroll',scroll,true);
     window.addEventListener('resize',close);

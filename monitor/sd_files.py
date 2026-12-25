@@ -48,12 +48,22 @@ def build_passes(source, execution, surface, travel, profile, *, info=()):
             elif code == "M5":
                 spindle = None
         final_file = index + 1 == len(starts)
-        end_z = tool_change_height(parked) if final_file else parked
+        destination = "X0Y0"
+        final_park = parked
+        if final_file and (source.get("pcb_flow") or {}).get("projectSetupId") and surface.reference_xy:
+            # Only the last file returns to the fixed tool-change pad.
+            # SD start and intermediate pause/recovery still use X0 Y0.
+            x, y = surface.reference_xy
+            destination = f"X{x:.4f}Y{y:.4f}"
+            final_park, _, _ = parking(surface, travel, (x, y))
+        end_z = tool_change_height(final_park) if final_file else parked
         tail = [f"G0Z{clearance:.4f}", "M5",
-                f"G1X0Y0F{travel['xy_feed_mm_min']:g}", f"G0Z{end_z:.4f}", "M30"]
+                f"G1{destination}F{travel['xy_feed_mm_min']:g}", f"G0Z{end_z:.4f}", "M30"]
         name = f"{secrets.token_hex(4).upper()}.NC"
         content = "\n".join([*prefix, *body, *tail]) + "\n"
-        parsed = parse_program(name, content)
+        parsed = parse_program(
+            name, content, generated_z_feed=execution.get("isolation_rapid_z")
+        )
         end = {axis: float(value) for line in parsed["lines"]
                for axis, value in WORD.findall(line["code"]) if axis in "XYZ"}
         end_pass = starts[index + 1]["number"] - 1 if index + 1 < len(starts) else last_number

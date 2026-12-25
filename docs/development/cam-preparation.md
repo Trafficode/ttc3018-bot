@@ -1,5 +1,27 @@
 # Prepare copper isolation on Raspberry Pi
 
+## Dense Gerber contours
+
+If normal tool offsets fail and global trimming would exceed 30,000 sites,
+the trim-enabled planner first attempts fitted contours on the unchanged
+Gerber. A numerical margin on both sides can otherwise seal a channel that
+fits one cutter. Facing islands share a cut. The solver limits the margin
+near neighbouring copper and checks blind thermal slots and straight rails.
+It preserves the original cutter diameter and bounded trim fallback.
+
+Short fitted cuts can be omitted when other retained paths already cover
+their swept area within XY tolerance and preserve the required copper
+boundary. The solver pins those other paths, preventing mutual removal.
+Check the rounded motion independently and retry all cuts on rejection.
+Run test_fitted_isolation.py after changing these checks.
+
+Check the emitted XY sweep, distinct owners of all protected islands, stock
+containment and actual copper intersection. A fitted candidate may have
+unreachable concave edges. Inspect the warning length and overlay in Tractor
+and check the physical tool, reliefs and return paths separately. A red cut
+into copper requires its own existing review. Failed isolation is never a
+valid program. No simulation authorizes loading or starting the machine.
+
 Computer-aided manufacturing (CAM) converts checked Gerber copper into tool
 movements. The panel has two collections under **Plik → Z kolekcji**:
 
@@ -102,6 +124,36 @@ all other conductors remain protected. A final check of the rounded NC sweep
 must preserve the original one-to-one connected regions, ownership and
 edge isolation. A failed trial discards the growth and replans the original
 copper. The final mechanical outline is unchanged.
+
+### Automatic isolation between pads
+
+For new single-sided Tractor archives, `copper-readback.json` includes
+`autoIsolation` with the Gerber hash, projected pad windows, verified zone
+bodies and any native exclusion polygons. Use the same board-side transform
+as the copper and the drill inventory. Respect explicit island retention and
+grouped clearance rules. Keep the existing trim-review procedure for a tool
+that cuts into the original circuit. Re-export older packages in Tractor.
+
+On the fitted fallback, join adjacent thermal slots only with verified
+tangent turns. Test every replaced arm and small closed path for cutter
+coverage. Recheck each Gerber body independently, including physically
+separate regions of one net. A short cut can be necessary.
+
+When clearances match the cutter, try redundant local pour closures and
+the permitted outer GND loop. Exclude mechanical guards locally. Require
+original conductor ownership, signal coverage and full-width returns or
+proven dead ends. In a projected pad gap a contained strip may join only
+its own crossing conductor, with an actual Gerber line spanning the gap
+and an unchanged pad-side cut. Leave all other track boundaries alone.
+These changes affect the machined stock only.
+
+For leftover patches, try a short local clearing path without crossing
+intended copper, a guard or other surviving conductors. Test the final
+rounded sweep for shorts, splits, loss and floating patches within the
+windows. Repeat ownership and pad checks with the package openings removed.
+Block unresolved gaps and report references. Review unused copper elsewhere
+separately. The optional whole-island cleanup filter has no effect on this
+decision. Exercise `test_pad_isolation.py` with the shared CAM regressions.
 
 ### Single groove along a filled zone
 
@@ -242,15 +294,24 @@ lane, join and rounded XY sweep code. The supplied width is a simulation
 input. It never grants calibration, milling or reduced-pad acceptance.
 The reference is one isolation lane at one depth with no overlap or join
 extension. New workspaces use the same lane and join defaults. Existing
-jobs keep their settings. The 40 mm/min comparison feed is editable in
-Tractor. Its estimate includes slower corners, travel and plunges. It omits
-setup, optional cleanup, drilling and the board outline.
+jobs keep their settings. With `--details`, the preview includes
+`timing.strokes` in cutting order. Each stroke has flat XY integers in
+0.00001 mm units and `turns` as pairs of vertex indices. Equal indices mark
+an isolated corner. A range marks an arc. Use the same non-coincident
+vertices and feature detector as `corner_moves`, before feed subdivision.
+Keep the reference motion fields for older Tractor clients. Check timing
+against the emitted virtual program whenever corner detection changes.
+
+The gear in Tractor changes browser estimates for this XY plan. It can model
+multiple depth levels and optional acceleration. The estimator does not
+change the planner, tool calibration, machine settings or exported files.
+It omits surface measurement and compensation, setup, optional cleanup,
+drilling, the outline and parking.
 
 The cyan overlay shows removable islands checked by the cleanup planner.
 The default area limit is 0.25 mm², with the extra width filter disabled.
 Changing the preview limit filters approved pieces locally. No material is
-removed in the preview. For production, check the tool width at the actual
-cleanup depth and prepare cleanup separately on the mill. The preview
+removed in the preview. The mill panel has no island cleanup stage. The preview
 cannot predict physical Z errors, runout or a different machine recipe.
 
 Older versioned Tractor packages can simplify contours but retain edge

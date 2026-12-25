@@ -10,7 +10,7 @@ from functools import lru_cache
 import math
 
 from monitor.jobs import MAX_PROGRAM_COMMANDS, WORD, parse_program
-from monitor.probe_settings import COMPENSATION_DEFAULTS
+from monitor.probe_settings import COMPENSATION_DEFAULTS, controlled_travel, isolation_travel, pass_travel
 
 
 def grid_contains(area, x, y):
@@ -221,6 +221,38 @@ def compensate_program(program, surface, approach_mm=None, travel=None, *, prese
     merge_cuts = (surface is not None and getattr(surface, "kind", None) != "calibration"
                   and (program.get("pcb_flow") or {}).get("kind") == "isolation")
     compensation = {**COMPENSATION_DEFAULTS, **(travel or {})}
+    # Keep probe, calibration, point-zero drilling and ordinary files independent.
+    rapid_feed = changeover = 0
+    pass_settings = {}
+    generated_rates = set()
+    kind = (program.get("pcb_flow") or {}).get("kind")
+    mapped_tool = (getattr(surface, "mechanical", False)
+                   and kind in ("drilling", "outline")
+                   and (travel or {}).get(kind + "_travel"))
+    if (merge_cuts or mapped_tool) and travel and not preserve_clearance and approach_mm is None:
+        if mapped_tool:
+            travel = controlled_travel(mapped_tool)
+            if program.get("z_feeds") != [travel["plunge"]]:
+                raise ValueError("Posuw Z pliku NC nie odpowiada profilowi narzędzia.")
+            clearance = travel["travel_clearance_mm"]
+        overrides = travel.get("isolation_passes", []) if merge_cuts else []
+        if overrides:
+            marks = [m for m in program.get("pass_starts", []) if m["kind"] == "isolation"]
+            if [m["number"] for m in marks] != list(range(1, len(overrides) + 1)):
+                raise ValueError("Przejazdy nie odpowiadają ustawieniom profilu.")
+            station = travel
+            for mark, row in zip(marks, overrides):
+                source = program["lines"][mark["index"]]["source_line"]
+                pass_settings[source] = pass_travel(row) if row is not None else station
+            if "v_outline_start" in program:
+                pass_settings[program["lines"][program["v_outline_start"]]["source_line"]] = station
+            travel = next(iter(pass_settings.values()))
+            clearance = travel["travel_clearance_mm"]
+        settings = isolation_travel(travel, clearance)
+        rapid_feed = settings["isolation_rapid_z"]
+        changeover = settings["isolation_approach_mm"]
+        if rapid_feed:
+            generated_rates.add(rapid_feed)
     raised = 0
     if surface is not None:
         raised = max(0, max(sample["z"] for sample in surface.samples))
@@ -240,6 +272,14 @@ def compensate_program(program, surface, approach_mm=None, travel=None, *, prese
 
     input_lines = straight_cut_runs(program) if merge_cuts else program["lines"]
     for original in input_lines:
+        if original["source_line"] in pass_settings:
+            travel = pass_settings[original["source_line"]]
+            clearance = travel["travel_clearance_mm"]
+            settings = isolation_travel(travel, clearance)
+            rapid_feed = settings["isolation_rapid_z"]
+            changeover = settings["isolation_approach_mm"]
+            if rapid_feed:
+                generated_rates.add(rapid_feed)
         words = WORD.findall(original["code"])
         axes = {letter: float(value) for letter, value in words
                 if letter in "XYZ"}
@@ -268,7 +308,10 @@ def compensate_program(program, surface, approach_mm=None, travel=None, *, prese
             travel_height = max(clearance, position["Z"], target["Z"]) if preserve_clearance else clearance
             safe_z = travel_height + raised
             if rapid_z != safe_z:
-                append(f"G0Z{safe_z:.4f}", source)
+                if pass_settings and rapid_feed and rapid_z is not None:
+                    append(f"G1Z{safe_z:.4f}F{rapid_feed}", source)
+                else:
+                    append(f"G0Z{safe_z:.4f}", source)
             coords = "".join(letter + value for letter, value in words if letter in "XY")
             append(f"{prefix}G1{coords}F{travel['xy_feed_mm_min']:g}", source)
             rapid_z = safe_z
@@ -291,6 +334,12 @@ def compensate_program(program, surface, approach_mm=None, travel=None, *, prese
             )
             if explicit_feed:
                 code += f"F{source_feed}"
+            # Keep initial positioning at G0 and use controlled feed only
+            # for a vertical retract after a cut, never for a lateral move.
+            if (rapid_feed and set(axes) == {"Z"}
+                    and position["Z"] is not None and position["Z"] < 0):
+                code = f"G1Z{rapid_z:.4f}F{rapid_feed}"
+                restore_feed = True
             append(code, source)
         elif motion == 1:
             if any(value is None for value in position.values()):
@@ -302,6 +351,7 @@ def compensate_program(program, surface, approach_mm=None, travel=None, *, prese
                     ramp_z += height_at(surface, position["X"], position["Y"])
                 if abs(rapid_z - ramp_z) > .00005:
                     append(f"G0Z{ramp_z:.4f}", source)
+            at_clearance = rapid_z is not None
             rapid_z = None
             if explicit_feed or restore_feed:
                 prefix += f"F{source_feed}"
@@ -312,6 +362,16 @@ def compensate_program(program, surface, approach_mm=None, travel=None, *, prese
                 ), source)
                 position = target
                 continue
+            if (changeover and at_clearance and set(axes) == {"Z"}
+                    and position["Z"] > 0 > target["Z"]
+                    and source_feed and rapid_feed > float(source_feed)):
+                # The two consecutive G1 moves let the planner brake to
+                # the original plunge feed before reaching the local offset.
+                local = height_at(surface, position["X"], position["Y"])
+                stop_z = local + changeover
+                append(f"G1Z{stop_z:.4f}F{rapid_feed}", source)
+                if "F" not in prefix:
+                    prefix += f"F{source_feed}"
             if approach_mm is not None and set(axes) == {"Z"} and (
                 target["Z"] < 0 and position["Z"] > approach_mm
             ):
@@ -343,7 +403,11 @@ def compensate_program(program, surface, approach_mm=None, travel=None, *, prese
         else:
             raise ValueError("Nieobsługiwany ruch kompensacji.")
         position = target
-    result = parse_program(program["name"], "\n".join(lines))
+    rates = sorted(generated_rates)
+    allowed = rates[0] if len(rates) == 1 else rates or None
+    result = parse_program(program["name"], "\n".join(lines), generated_z_feed=allowed)
+    if allowed:
+        result["isolation_rapid_z"] = allowed
     if surface is not None:
         result["compensated"] = True
     # Execution keeps the identity/approval of the validated source job.

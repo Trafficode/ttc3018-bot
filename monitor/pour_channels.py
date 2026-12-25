@@ -343,7 +343,7 @@ def _shared_return(corner, axis, target, near, paths, slot_count, clipped_ends, 
 
 
 def _thermal_paths(pads, slots, contours, owner, signals, fixed, holes, strips, radius,
-                   *, clipped_ends=(), retired_hooks=None, rails=None):
+                   *, clipped_ends=(), retired_hooks=None, rails=None, corner=_quarter_turn):
     """Join matching slot ends only at verified rectangular thermal lands."""
     from monitor.cam_geometry import MARGIN, NC_GRID, TOLERANCE
 
@@ -364,7 +364,7 @@ def _thermal_paths(pads, slots, contours, owner, signals, fixed, holes, strips, 
         # A corner has two possible slot ends. Axis is the outward normal.
         corners = [(x, y, sx, sy) for x, sx in ((pad.bounds[0], -1), (pad.bounds[2], 1))
                    for y, sy in ((pad.bounds[1], -1), (pad.bounds[3], 1))]
-        curves = [list(_quarter_turn(*c, radius)) for c in corners]
+        curves = [list(corner(*c, radius)) for c in corners]
         slots_here = [(i, remaining[i]) for i in near if i < len(slots)]
         arms = _slot_ends(corners, slots_here, radius)
         short = (_slot_ends(corners, slots_here, radius, tip_fraction=2/3)

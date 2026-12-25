@@ -10,17 +10,11 @@ import secrets
 import time
 
 from monitor.pass_parking import needs_parking_touch
+from monitor.project_grid import WRONG_POINT, at_reference, require_grid, valid_grid
 from monitor.probes import ZProbe, probe_target_z
 
 MAX_PROBE_TRAVEL = 1.4
 GRID_APPROACH_MM = 1
-
-
-def mechanical_probe_area(board, diameter):
-    """Keep probes on intact stock and encompass even a large outline tool."""
-    margin = max(1, diameter / 2 + .25)
-    return {"X": [board[0] - margin, board[2] + margin],
-            "Y": [board[1] - margin, board[3] + margin]}
 
 
 def plan_grid(bounds, payload):
@@ -97,8 +91,10 @@ class SurfaceScan(ZProbe):
         self.reference_xy = None
         self.perimeter = False
         self.mechanical = False
+        self.inherited = None
         self.sampling = False
         self.clearance = 2
+        self.adaptive = False
 
     def active(self):
         return super().active() or self.state in (
@@ -117,6 +113,7 @@ class SurfaceScan(ZProbe):
             "kind": "surface", "id": self.map_id, "job_id": self.job_id,
             "perimeterOnly": self.perimeter,
             "mechanical": self.mechanical,
+            "sourceMapId": self.inherited["id"] if self.inherited else None,
             "valid": self.valid, "reason": self.reason, "area": self.area,
             "points": self.points, "samples": self.samples,
             "reference_xy": self.reference_xy,
@@ -135,11 +132,23 @@ class SurfaceScan(ZProbe):
         outline = standalone_outline if standalone_bounds is not None else program.get("pcb_flow", {}).get("kind") == "outline"
         perimeter = payload.get("perimeterOnly") is True
         mechanical = payload.get("mechanical") is True
-        if mechanical and (not recoverable_miss or not (
-            (payload["columns"], payload["rows"]) == (2, 2) or
-            (outline and perimeter)
-        )):
-            raise ValueError("Niepoprawny plan Z etapu mechanicznego.")
+        inherited = None
+        if mechanical:
+            flow = (program or {}).get("pcb_flow") or {}
+            cycle = controller.project_cycle.record or {}
+            if (not recoverable_miss or standalone_bounds is not None or perimeter
+                    or not cycle.get("active") or cycle.get("measureOnly")
+                    or flow.get("kind") not in ("drilling", "outline")
+                    or cycle.get("stage") != flow["kind"]):
+                raise ValueError("Etap wymaga jednego pomiaru narzędzia podczas startu.")
+            inherited = require_grid(controller, flow["projectSetupId"], flow["packageId"],
+                                     cycle["thicknessMm"], cycle["baseMapId"], bounds)
+            if (not at_reference(controller.report["position"])
+                    or not at_reference(controller.report["position"], inherited["reference"])):
+                raise ValueError(WRONG_POINT)
+            if (area != inherited["area"] or payload["rows"] != inherited["rows"]
+                    or payload["columns"] != inherited["columns"]):
+                raise ValueError("Zmieniono obszar mapy Z.")
         if not mechanical and outline != perimeter:
             raise ValueError("Dopasuj plan pomiaru do operacji obrysu.")
         if outline and not mechanical and any(area[axis] != bounds[axis]
@@ -175,6 +184,7 @@ class SurfaceScan(ZProbe):
         self.rows = payload["rows"]
         self.perimeter = perimeter
         self.mechanical = mechanical
+        self.inherited = inherited
         self.area, self.points = area, points
         self.samples = []
         self.valid = False
@@ -182,17 +192,27 @@ class SurfaceScan(ZProbe):
         self.offset = None
         self.reference = None
         self.sampling = False
+        self.adaptive = recoverable_miss
         self.configure_grid(below)
         return result
 
     def configure_grid(self, below):
-        self.clearance = self.probe_limits["travel_clearance_mm"]
+        # A PCB map starts at the reference. Only confirmed contacts may
+        # change the absolute travel plane for the next pair of samples.
+        self.gap = self.probe_limits["map_clearance_mm" if self.adaptive else "travel_clearance_mm"]
+        self.travel_feed = self.probe_limits["map_travel_mm_min" if self.adaptive else "xy_feed_mm_min"]
+        self.clearance = self.gap
         self.below = below
         self.feed = self.probe_limits["z_feed_mm_min"]
 
+    def _lift(self):
+        if self.adaptive:
+            return f"G90G1Z{self.clearance:.4f}F{self.travel_feed:g}"
+        return f"G0Z{self.clearance:g}"
+
     def _write(self, controller, command, state):
         if command == "G0Z1":
-            command = f"G0Z{self.clearance:g}"
+            command = self._lift()
         super()._write(controller, command, state)
 
     def _check_offset(self, controller):
@@ -211,7 +231,7 @@ class SurfaceScan(ZProbe):
         position = controller.report["position"]
         length = math.hypot(point["x"] - position[0],
                             point["y"] - position[1])
-        xy_feed = self.probe_limits["xy_feed_mm_min"]
+        xy_feed = self.travel_feed
         self.deadline = time.monotonic() + length / xy_feed * 60 + 10
         self._write(controller,
                     f"G1X{point['x']:.4f}Y{point['y']:.4f}F{xy_feed:g}", "xy_ack")
@@ -238,6 +258,8 @@ class SurfaceScan(ZProbe):
         if report["state"] not in ("Idle", "Run"):
             raise RuntimeError("Pomiar przerwany: " + report["state"])
         self._check_offset(controller)
+        if self.adaptive and self.state in ("xy_ack", "xy_wait") and report["probe_triggered"]:
+            raise RuntimeError("Styk sondy podczas przejazdu XY. Sprawdź prześwit nad płytką.")
         if self.state in ("approach_ack", "approach_wait") and report["probe_triggered"]:
             raise RuntimeError("Sonda dotknęła materiału podczas podejścia nad punktem.")
         if report["state"] != "Idle":
@@ -254,7 +276,7 @@ class SurfaceScan(ZProbe):
                 or report["probe_triggered"]
             ):
                 raise RuntimeError("Niepoprawna pozycja lub styk przed próbą.")
-            if self.state == "xy_wait" and self.clearance > GRID_APPROACH_MM:
+            if not self.adaptive and self.state == "xy_wait" and self.clearance > GRID_APPROACH_MM:
                 self.deadline = (
                     time.monotonic() + (self.clearance - GRID_APPROACH_MM) / self.feed * 60 + 8
                 )
@@ -267,8 +289,16 @@ class SurfaceScan(ZProbe):
             self.sampling = True
             # Respect the travel cap even if reported Z differs slightly from
             # the commanded clearance because of step/position rounding.
-            limit = min(MAX_PROBE_TRAVEL, self.probe_limits["max_descent_mm"])
-            target = probe_target_z(max(-self.below, position[2] - limit))
+            if self.adaptive:
+                # The reference limit applies only to the initial touch.
+                # Search at most 0.4 mm below the previous actual contact,
+                # never more than 1.4 mm from the reported start or below -1.
+                previous = self.samples[-1]["z"] if self.samples else 0.
+                target = probe_target_z(max(-1., previous - self.below,
+                                            position[2] - MAX_PROBE_TRAVEL))
+            else:
+                limit = min(MAX_PROBE_TRAVEL, self.probe_limits["max_descent_mm"])
+                target = probe_target_z(max(-self.below, position[2] - limit))
             self.distance = position[2] - target
             self.record_attempt(position, target, self.feed,
                                 phase="parking" if point.get("parking") else "grid",
@@ -285,12 +315,15 @@ class SurfaceScan(ZProbe):
             ):
                 raise RuntimeError("Niespójna pozycja po kontakcie.")
             height = self.contact[2] - self.reference
-            if abs(height) > 1 or height >= min(GRID_APPROACH_MM, self.clearance) - 0.2:
+            start = self.attempt["start"][2] if self.adaptive else min(GRID_APPROACH_MM, self.clearance)
+            if abs(height) > 1 or height >= start - 0.2:
                 raise RuntimeError("Za duża różnica wysokości laminatu.")
             point = self.points[len(self.samples)]
             self.samples.append({**point, "z": height})
             self.deadline = time.monotonic() + 12
-            self._write(controller, f"G0Z{self.clearance:g}", "retract_ack")
+            if self.adaptive:
+                self.clearance = round(height + self.gap, 4)
+            self._write(controller, self._lift(), "retract_ack")
         elif self.state == "retract_wait":
             if abs(position[2] - self.clearance) > 0.01:
                 return
@@ -307,6 +340,15 @@ class SurfaceScan(ZProbe):
                     raise RuntimeError("Nie potwierdzono zera referencyjnego.")
                 self.reference = self.contact[2]
                 self.offset = controller.offset[:]
+                if self.inherited:
+                    if (valid_grid(controller) is not self.inherited
+                            or not at_reference(position, self.inherited["reference"])):
+                        raise RuntimeError("Zmieniła się mapa Z lub pozycja odniesienia.")
+                    # The touch already set G54 Z. Samples are deltas from
+                    # that same copper spot, so applying a second shift is wrong.
+                    self.samples = [dict(p) for p in self.inherited["samples"]]
+                    if len(self.samples) != len(self.points):
+                        raise RuntimeError("Niepełna mapa Z ze Ścieżek.")
             else:
                 if any(abs(machine[i] - self.start_machine[i]) > 0.01
                        for i in (0, 1)):

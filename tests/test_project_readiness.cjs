@@ -1,22 +1,38 @@
 const assert=require('node:assert/strict');
 (async()=>{
- const {projectReadiness,projectReadinessItems,sdStartReadiness,firstProbePlan,projectProbeFailure}=await import('../ui/src/project-readiness.js');
+ const {projectGrid,projectReadiness,projectReadinessItems,sdStartReadiness,firstProbePlan,projectProbeFailure}=await import('../ui/src/project-readiness.js');
  const base={cnc:{connected:true,fresh:true,state:'Idle',position:[0,0,2.182],probe_tested:true,probe_triggered:false},known:true,pending:null,active:false,busy:false,xyReady:true,bounds:{X:[0,10],Y:[0,10]},thickness:1.5,profile:{id:'v'},profileError:'',capability:{available:true},done:false,blocked:false,reviewRequired:true,reviewAccepted:true,previewMatches:true,stageId:'isolation',referenceDistance:10,referenceFeed:20};
  assert.deepEqual(projectReadiness(base),{measure:[],execute:[]});
+ const preview={...base,cnc:{preview:true,connected:false},xyReady:false};
+ const offline=projectReadiness(preview);
+ for(const list of [offline.measure,offline.execute]){
+   assert.deepEqual(list.map(item=>item.id),['offline']);
+   const items=projectReadinessItems(list,offline.measure,preview);
+   assert.equal(items[0].target,undefined);
+ }
  assert.deepEqual(projectReadiness({...base,cnc:{...base.cnc,probe_tested:false}}),{measure:[],execute:[]});
  const cases=[['connection',{known:false}],['connection',{cnc:{...base.cnc,connected:false}}],['connection',{cnc:{...base.cnc,fresh:false}}],['machine',{cnc:{...base.cnc,state:'Alarm'}}],['machine',{active:true}],['position',{cnc:{...base.cnc,position:null}}],['probe-contact',{cnc:{...base.cnc,probe_triggered:true}}],['probe-reading',{cnc:{...base.cnc,probe_triggered:null}}],['pending',{pending:'connect'}],['busy',{busy:true}],['xy',{xyReady:false}],['bounds',{bounds:null}],['distance',{referenceDistance:10.1}],['feed',{referenceFeed:9}],['stock',{thickness:''}],['tool',{profile:null}],['profile',{profileError:'Update profile'}],['capability',{capability:{available:false,reason:'Missing THT'}}],['done',{done:true}],['geometry',{blocked:true,geometryError:'Short circuit'}],['preview',{previewMatches:false}],['consent',{reviewAccepted:false}]];
  for(const[id,change]of cases){const r=projectReadiness({...base,...change});assert.ok(r.execute.some(v=>v.id===id&&v.text.length>10),id);}
  const diagnostic=projectReadiness({...base,thickness:'',reviewAccepted:false,capability:{available:false}});
- assert.deepEqual(diagnostic.measure,[]);assert.equal(diagnostic.execute.length,3);
+ assert.deepEqual(diagnostic.measure.map(x=>x.id),['stock']);assert.equal(diagnostic.execute.length,3);
  const presentation={cnc:base.cnc,known:true,active:false};
  const diagnosticItems=projectReadinessItems(diagnostic.execute,diagnostic.measure,presentation);
  assert.deepEqual(diagnosticItems.map(item=>item.target),['stock','geometry','pads']);
- assert.ok(diagnosticItems.every(item=>!item.blocksMeasurement));
+ assert.deepEqual(diagnosticItems.filter(item=>item.blocksMeasurement).map(item=>item.key),['stock']);
  const noTool=projectReadiness({...base,stageId:'outline',profile:null,profileError:'Brak przygotowanego profilu.'});
  const toolItems=projectReadinessItems(noTool.execute,noTool.measure,presentation);
- assert.equal(toolItems.length,1);
+ assert.equal(toolItems.length,2);assert.equal(toolItems[1].key,'grid');
  assert.equal(toolItems[0].target,'tool');
- assert.equal(toolItems[0].blocksMeasurement,true);
+ assert.equal(toolItems[0].blocksMeasurement,false);
+ const workspace={setupId:'pcb',packageId:'cam',columns:5,rows:5,thicknessMm:1.6};
+ const grid={...workspace,id:'m',datumId:'d'};
+ const ready={...base.cnc,project_grid:grid,project_datum:{id:'d',setupId:'pcb'}};
+ assert.equal(projectGrid(ready,workspace),grid);
+ for(const key of Object.keys(workspace))assert.equal(projectGrid(ready,{...workspace,[key]:null}),null);
+ for(const stageId of ['drilling','outline']){
+   assert.deepEqual(projectReadiness({...base,stageId}).execute.map(item=>item.id),['grid']);
+   assert.deepEqual(projectReadiness({...base,stageId,baseGrid:grid}).execute,[]);
+ }
  const mounting=projectReadiness({...base,mountingRequired:true});
  assert.deepEqual(projectReadinessItems(mounting.execute,mounting.measure,presentation).map(item=>item.target),['mounting']);
  const failedPreview=projectReadiness({...base,previewMatches:false,previewError:true});
@@ -32,10 +48,10 @@ const assert=require('node:assert/strict');
  assert.deepEqual(sdStartReadiness(wifi,null),[]);
  assert.equal(sdStartReadiness(wifi,'jog')[0].id,'pending');
  assert.equal(sdStartReadiness({...wifi,connected:false},null)[0].id,'sd-reconnecting');
- const displaced=projectReadiness({...base,toolReference:[2,3],stageId:'drilling'});
- assert.deepEqual(displaced.measure,[]);
+ const displaced=projectReadiness({...base,baseGrid:grid,toolReference:[2,3],stageId:'drilling'});
+ assert.deepEqual(displaced.measure.map(item=>item.id),['tool-reference']);
  assert.deepEqual(displaced.execute.map(item=>item.id),['tool-reference']);
- assert.deepEqual(projectReadiness({...base,toolReference:[2,3],
+ assert.deepEqual(projectReadiness({...base,baseGrid:grid,toolReference:[2,3],
    cnc:{...base.cnc,position:[2,3,7]},stageId:'drilling'}).execute,[]);
  const cycle={id:'old',setupId:'setup',stage:'isolation',phase:'failed',position:[0,0,2.182],error:'ALARM:5'};
  const cnc={...base.cnc,project_cycle:cycle,z_probe:{kind:'surface',state:'failed',completed:0,error:'ALARM:5'}};

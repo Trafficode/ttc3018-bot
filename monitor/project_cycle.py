@@ -4,7 +4,7 @@ import secrets
 import time
 
 from monitor.pass_parking import remember_tool_change
-from monitor.surfaces import mechanical_probe_area
+from monitor.project_grid import require_grid, save_grid, at_reference, WRONG_POINT
 
 
 class ProjectCycle:
@@ -87,32 +87,30 @@ class ProjectCycle:
                     if isinstance(error, (RuntimeError, OSError)):
                         cnc._close(str(error), link_failure=isinstance(error, OSError))
 
-    def begin_probe(self, cnc, payload, bounds=None, *, diameter=0):
+    def begin_probe(self, cnc, payload, bounds=None):
         self.require_active()
         cnc.calibration.invalidate_repeat("Rozpoczęto pomiar Z projektu.")
         stage = self.record["stage"]
         current = cnc.status()
         revision = {key: payload[key] for key in ("probe_settings_revision",) if key in payload}
         mechanical = stage in ("drilling", "outline")
-        perimeter = stage == "outline" and payload.get("edgeMidpoints") is True
         standalone = bounds is not None
         if not standalone:
             program = cnc.jobs.program
             bounds = program["bounds_mm"]
             flow = program.get("pcb_flow", {})
-            board = flow.get("boardBounds")
-            diameter = flow.get("diameterMm", 0) if stage == "outline" else 0
-        else:
-            board = None
         area = {axis: bounds[axis][:] for axis in ("X", "Y")}
         if stage == "cleanup" and not standalone:
             area = flow["probeArea"]
         if mechanical:
-            board = board or [area["X"][0], area["Y"][0],
-                              area["X"][1], area["Y"][1]]
-            area = mechanical_probe_area(board, diameter)
-            columns = rows = 3 if perimeter else 2
+            if standalone or self.record["measureOnly"]:
+                raise ValueError("Mapę Z można mierzyć wyłącznie w etapie Ścieżki.")
+            grid = require_grid(cnc, self.record["setupId"], self.record["packageId"],
+                                self.record["thicknessMm"], self.record["baseMapId"], bounds)
+            area, columns, rows = grid["area"], grid["columns"], grid["rows"]
         else:
+            if self.record.get("buildGrid"):
+                area = self.record["gridArea"]
             columns = payload.get("columns", 5)
             rows = payload.get("rows", 5)
             if not all(type(n) is int and 3 <= n <= 11 for n in (columns, rows)):
@@ -121,7 +119,7 @@ class ProjectCycle:
                    "job_id": cnc.jobs.job_id, "columns": columns, "rows": rows,
                    "area": area, "below": .4,
                    "distance": payload.get("distance", 10),
-                   "perimeterOnly": perimeter, "mechanical": mechanical}
+                   "perimeterOnly": False, "mechanical": mechanical}
         probe_bounds = bounds if standalone else None
         if stage == "cleanup" and not standalone and payload.get("reuseMapId"):
             options["reuseMapId"] = payload["reuseMapId"]
@@ -131,6 +129,11 @@ class ProjectCycle:
             self.start_probe(cnc, options, probe_bounds)
 
     def start_probe(self, cnc, options, bounds):
+        if self.record.get("buildGrid") or options.get("mechanical"):
+            if not at_reference(cnc.report["position"]):
+                raise ValueError(WRONG_POINT)
+        if self.record.get("buildGrid"):
+            cnc.project_grid = None
         if options.get("reuseMapId"):
             if (self.record["stage"] != "cleanup" or self.record["measureOnly"]
                     or not cnc.surface.valid or cnc.surface.map_id != options["reuseMapId"]
@@ -161,6 +164,8 @@ class ProjectCycle:
                 self.require_active()
                 if self.probe.state != "completed":
                     raise ValueError(self.probe.error or "Pomiar Z nie został ukończony.")
+                if self.record.get("buildGrid"):
+                    save_grid(cnc, self.record)
                 if self.record["measureOnly"]:
                     if self.record.get("recoveryMeasure"):
                         cnc.finish_recovery_measure()

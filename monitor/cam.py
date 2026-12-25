@@ -33,7 +33,7 @@ def implementation_hashes():
                          "profiles.py", "pcb_flow.py", "project_bundle.py",
                          "isolation.py", "milling_time.py", "pass_parking.py",
                          "corner_feed.py", "cam_finishing.py", "stock_pours.py",
-                         "pour_channels.py")}
+                         "pour_channels.py", "fitted_isolation.py", "pad_isolation.py")}
 
 
 def write_json(filename, value):

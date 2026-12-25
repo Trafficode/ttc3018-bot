@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 
 (async () => {
-  const {estimateRightAngle} = await import('../ui/src/pass-motion.js');
+  const {estimateRightAngle,profileBraking} = await import('../ui/src/pass-motion.js');
   const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < .000001);
   const row = {feed: 100, acceleration: 10, junction_deviation: .010};
   const normal = estimateRightAngle(row);
@@ -35,4 +35,13 @@ const assert = require('node:assert/strict');
   near(stop.brakingDistance, .138889);
   assert.equal(stop.referenceJunction, null);
   assert.equal(estimateRightAngle({feed: ''}), null);
+
+  const passes=[{feed:100,acceleration:1},{feed:'20'}];
+  const motion={acceleration:10,junction_deviation:.010};
+  assert.deepEqual(profileBraking(passes,motion),[normal,slow]);
+  assert.deepEqual(profileBraking(passes,{...motion,junction_deviation:.001})[0],sharp);
+  assert.deepEqual(profileBraking(passes,{acceleration:'',junction_deviation:''},
+    ['$120=5.000','$121=10.000','$11=0.005'])[0],inherited);
+  assert.deepEqual(profileBraking(passes,{...motion,acceleration:null}),[]);
+  assert.deepEqual(profileBraking([{feed:''},...passes],motion),[null,normal,slow]);
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -12,6 +12,8 @@ import secrets
 import threading
 import time
 
+from monitor.probe_settings import ISOLATION_Z_RATES
+
 MAX_FILE_BYTES = 1024 * 1024
 MAX_PROGRAM_COMMANDS = 60_000
 ACTIVE = {"running", "draining", "pausing", "paused", "resuming"}
@@ -20,7 +22,7 @@ G_CODES = {0, 1, 4, 17, 21, 40, 49, 54, 80, 90, 94}
 M_CODES = {2, 3, 5, 30}
 
 
-def parse_program(name, content):
+def parse_program(name, content, *, generated_z_feed=None):
     """Accept bounded, absolute linear mill jobs, with explicit units/modes."""
     if not isinstance(name, str) or not isinstance(content, str):
         raise ValueError("Nazwa i zawartość pliku muszą być tekstem.")
@@ -119,7 +121,14 @@ def parse_program(name, content):
             motion = move_codes[0]
         if "F" in values:
             feed = values["F"]
-            if not 1 <= feed <= 300:
+            # Only the internal compensated stream may specify a faster
+            # vertical travel. Never infer this permission from file contents.
+            vertical_travel = (
+                (feed in generated_z_feed if isinstance(generated_z_feed, list)
+                 else feed == generated_z_feed) and feed in ISOLATION_Z_RATES
+                and re.fullmatch(r"G1Z-?\d+\.\d{4}F\d+", command)
+            )
+            if not 1 <= feed <= 300 and not vertical_travel:
                 raise ValueError("Posuw F musi być 1–300 mm/min.")
             max_feed = max(max_feed, feed)
         if "S" in values:
@@ -144,6 +153,8 @@ def parse_program(name, content):
                 raise ValueError("Przed ruchem wymagane G21 G90 G94 G54.")
             if motion == 1 and feed is None:
                 raise ValueError("G1 wymaga określonego posuwu F.")
+            if motion == 1 and feed > 300 and "F" not in values:
+                raise ValueError("Przywróć posuw po szybkim ruchu Z.")
             if motion == 1 and "Z" in axes and not any(
                 axis in axes for axis in ("X", "Y")
             ):

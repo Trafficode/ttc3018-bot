@@ -1,7 +1,20 @@
-// Pure millimetre geometry; never sends commands or claims measured accuracy.
+// The calculator describes a single V-shaped groove, independent of calibration.
+export function nominalGrooveWidth(tip, angle, depth) {
+  if (![tip, angle, depth].every(Number.isFinite) || tip < .01 || tip > .5 || angle < 10 || angle > 90 || depth <= 0) return NaN;
+  const width=tip + 2 * depth * Math.tan(angle * Math.PI / 360);
+  return Number.isFinite(width) ? width : NaN;
+}
+
+export function grooveDepth(text) {
+  const value=text.trim().replace(',','.');
+  if(!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value))return NaN;
+  const depth=Number(value);
+  return Number.isFinite(depth)&&depth>0 ? depth : NaN;
+}
+
+// Keep the supported cutting depth range separate from the calculator.
 export function toolDiameter(tip, angle, depth) {
-  if (![tip, angle, depth].every(Number.isFinite) || tip < .01 || tip > .5 || angle < 10 || angle > 90 || depth < .01 || depth > .3) return NaN;
-  return tip + 2 * depth * Math.tan(angle * Math.PI / 360);
+  return depth < .01 || depth > .3 ? NaN : nominalGrooveWidth(tip, angle, depth);
 }
 
 export function serviceGeometry(config) {

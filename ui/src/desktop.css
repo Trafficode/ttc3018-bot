@@ -62,7 +62,6 @@
  .compact .button-row button{flex:0 1 auto;min-width:120px}
  .compact #tool-move{max-width:960px}
  .compact .motion-settings{grid-template-columns:minmax(280px,420px) minmax(200px,280px);align-items:start;gap:32px}
- .compact .custom-jog{max-width:180px;margin-top:12px}
  .compact .jog-controls{justify-content:flex-start;margin:28px 0;gap:24px}
  .compact .xy-pad{grid-template-columns:repeat(3,64px);grid-template-rows:repeat(3,54px);gap:8px}
  .compact .xy-pad button,.compact .z-pad button{font-size:17px}

@@ -93,21 +93,6 @@
 .mobile-profile-content .process-profiles { display: grid; gap: 12px; }
 .mobile-profile-content .mobile-vbit-settings { display: grid; gap: 12px; }
 
-.mobile-panel .profile-overview-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: clamp(3px, 1.8dvh, 14px);
-}
-.mobile-panel .profile-overview-heading > div { min-width: 0; }
-.mobile-panel .tool-scroll .profile-overview-heading h2 {
-  margin: 0 0 4px;
-  font-size: clamp(24px, 7.7vw, 32px);
-  line-height: 1.1;
-  letter-spacing: -.6px;
-}
-.mobile-panel .profile-overview-heading p { font-size: clamp(13px, 4vw, 16px); line-height: 1.35; }
 .mobile-panel .mobile-vbit-settings > h3 {
   margin: clamp(2px, 1.4dvh, 14px) 0 0;
   font-size: clamp(16px, 4.9vw, 20px);
@@ -160,12 +145,11 @@
 .mobile-profile-content .profile-tool-grid,
 .mobile-profile-content .profile-pass-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .mobile-profile-content .profile-pass-motion-fields { grid-template-columns: minmax(0, 1fr); }
-.mobile-profile-content .profile-motion-estimate { grid-column: 1 / -1; }
 .mobile-profile-content .app-select { margin-block: 2px; }
 .mobile-profile-content .process-heading { margin: 0; }
 .mobile-profile-content button:not(.info-button, .profile-page-row) { min-height: 44px; }
 .mobile-profile-content input:not([type=checkbox]) { min-height: 44px; }
-.mobile-profile-content .profile-actions { margin-top: 4px; }
+.mobile-profile-content .profile-actions,.mobile-vbit-settings>.profile-form-actions { margin-top: 4px; }
 
 .profile-confirmation { padding: 4px 0 12px; }
 .profile-confirmation #dialog-description { margin: 0; white-space: normal; }

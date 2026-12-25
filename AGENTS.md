@@ -41,11 +41,31 @@ connected and idle. Do not require disconnect/reconnect, thickness, finished CAM
 a second confirmation dialog, or a retain-zero alternative in that project flow.
 Keep fresh position, Idle, G54, spindle-off and active-work interlocks.
 
-The Project view uses "Wykonaj etap" as the primary action: one explicit operator
-confirmation covers CAM preparation, fresh Z and machining for one mounted tool.
-Never advance automatically across drill diameters or stages. Show the source
-layout/probe plan independently of CAM; keep recovery actions secondary. A
-"Tylko pomiar Z" diagnostic measurement must never authorize machining.
+Keep the operator's project selector limited to Ścieżki, Otwory and Obrys.
+Keep historical checkpoint readback and Stop available. Show measured stock,
+the Z plan in the board view and the X/Y action in Ścieżki.
+Keep the V-bit lane overlap in the profile. A saved zero overrides legacy
+project settings. Verify estimation, preparation and execution together with
+test_panel_preview.py, test_pcb_projects.py and test_project_plan.cjs.
+
+Production projects use SD only. "Przygotuj SD" confirms CAM and probing
+for the mounted tool over Wi-Fi. "Start z SD" separately confirms machining
+after parking. Never advance automatically across tools, stages or a reconnect.
+Keep the source drawing and probe plan independent of CAM. Measurement alone
+must never authorize cutting. Keep raw NC preview and historical stream
+records read-only for execution. Never resume a stream from the panel.
+
+Only Ścieżki may scan the PCB grid. First set the lower-left XY datum, then
+position the tool above intact copper at work X −1, Y −1 mm. Verify supported
+stock, conductive copper at each sample and 1.75 mm of clear margin outside
+the finished outline. Never move XY to find the reference automatically.
+Each new drilling diameter and outline tool must touch that point exactly
+once during its confirmed start. Apply unchanged relative heights to fresh
+G54 Z. Keep the shared grid separate from job maps, invalidate it on datum,
+stock, grid or connection loss, and reject out-of-grid paths. Never present
+or accept a standalone measurement, edge scan or recovery remap for these
+two stages. Test SD delivery, blocked streaming and historical journal handling
+in test_project_cycle.py.
 
 Project isolation may generate a pad/track reduction candidate when the
 calibrated groove is wider than a copper gap. Local pad undercut is an allowed
@@ -60,6 +80,11 @@ copper edges. Deduplicate partial and reversed cuts at one depth before
 intentional joins. Preserve protected copper, distinct depths and overcuts.
 Validate the rounded sweep with tests/test_common_lines.py and the Tractor
 preview. See docs/development/cam-preparation.md.
+For long tool-width gaps run tests/test_fitted_isolation.py too. Keep the
+bounded trim budget. Verify the rounded paths separate every original island,
+stay on stock, preserve lands and use a single lane between parallel rails.
+Report inaccessible edges separately from any copper loss. Never infer
+thermal spoke integrity or machining readiness from an isolated net count.
 Measure nearly parallel gaps over the actual overlap. Require matching
 Gerber flash and net evidence for obround turns and a verified track
 endpoint for shared routed lands. Check the spoke ends and the rounded NC.
@@ -73,8 +98,14 @@ stock. Never use it to reach a pad, feed a track or connect two bodies.
 With a matching groove, join perpendicular thermal slots around rectangular
 pads using tangent moves. Replace the hooked ends of a clipped open side
 only when the full radial gap remains covered. Protect the spokes, other
-conductors and mechanical cuts. Do not cut floating stock just for being
-narrow. Keep optional cleanup separate.
+conductors and mechanical cuts. For Tractor packages with autoIsolation,
+check all facing pad windows on the emitted NC, including after drilling.
+Keep intentional crossings, verified pours and reliefs. Prefer one shared
+lane. Clear only the remaining local floating patch and block unresolved
+gaps by reference. Do not cut other stock just for being narrow. Never
+assign floating stock to a net manually. Keep optional cleanup separate.
+Run tests/test_pad_isolation.py and compare the offline Tractor report
+with production CAM. See docs/development/cam-preparation.md.
 For a single clipped thermal end, use the actual clipping record and a
 verified tangent turn. Preserve the opposite junction and spoke. Never
 remove short cuts globally or hide protrusions in the preview.
@@ -103,8 +134,13 @@ depth. Editing those values clears the confirmation; old profiles start
 unverified. Agents may simulate confirmations only in isolated test stores,
 never mark a real machine's profile as measured or change its cutting model.
 
-Project Z reference permits at most 10 mm travel; subsequent surface-grid
-descents remain capped at 1.4 mm. Project probes use G38.3: only a coherent
+Use G38.3 for each full project descent. The reference limit is at most 10 mm.
+During mapping, raise to the last PRB height relative to the reference plus
+map_clearance_mm (default 1 mm). Use map_travel_mm_min for both Z lift and XY.
+Require confirmed lift and released input before XY. Limit each grid descent
+to 1.4 mm from reported start, 0.4 mm below last contact and Z >= -1 mm.
+Reject absolute offsets above 1 mm and contact within 0.2 mm of start.
+Exercise tilted, descending and missing-contact grids. Only a coherent
 PRB success=0, command acknowledgement and fresh Idle/unchanged WCO may end as a
 recoverable no-contact result while retaining USB and XY. Never mark Z valid,
 start cutting, retry automatically or reset zero on this result. Stop, timeout,
@@ -114,3 +150,29 @@ Show current execution blockers separately from historical probe failures.
 Use apply_patch for source edits. Keep documentation under docs/ in simple
 English. Validate shell syntax, Python compilation and relevant hardware tests.
 Do not describe a tested setup on one host as a validated fresh-image install.
+
+Keep controlled approach and retract limited to mapped isolation and profiles
+that explicitly enable controlled travel for mapped drilling and outline cutting.
+Resolve travel from a matching stored recipe. Use the same switch as the V-bit
+editor for drill (Wiercenie) and outline (Cięcie). Keep all four travel controls
+expanded on Przejazdy. Only full entries and retracts use fast Z.
+Keep tab lifts and returns at the working plunge feed. Preserve station travel
+for older profiles and parking. Keep project probing settings separate. Exercise tests/test_profile_inbox.py.
+Travel XY above the highest sample, switch to profile plunge above the local
+surface and preserve the original feed and depth. Never infer a travel feed
+exception from uploaded NC. Test the SD, stream and checkpoint paths with
+tests/test_isolation_travel.py and tests/test_milling_time.cjs.
+
+Keep profiles local to the mill. Reject retired profile transfer routes even
+for an authenticated operator. Package delivery is for PCB geometry only.
+Test this boundary with tests/test_profile_inbox.py. Keep the offline V timing
+module in sync with Tractor and exercise tests/test_project_plan.cjs.
+Measured-map travel must survive calibration, SD and stream recovery.
+Never use an uploaded program as a source of travel overrides.
+
+For a full local operator UI review, build the production web assets and use
+`python -m monitor.panel_preview` per `docs/development/pcb-profiles.md`.
+Keep the preview isolated from station data and hardware. Verify dashboard,
+stage selection, profile saves and hardware rejection with
+`tests/test_panel_preview.py`. Check the private HTTPS route after the launch
+shell exits. The component-only profile workbench omits the rest of the panel.

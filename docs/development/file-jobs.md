@@ -4,10 +4,11 @@ Persistent packages from Tractor are selected through **Z kolekcji** beside the
 disk-file workflow. See [local collection](file-library.md) for the transfer and
 storage contract. Import does not replace the current in-memory job.
 
-The operator uploads a file, checks its displayed bounds, establishes work zero,
-then explicitly starts it. Upload never opens USB or executes a command. Files
-and progress are in memory and lost on service restart. Manual actions and file
-replacement are blocked throughout active and paused jobs.
+Use raw files for preview and diagnostic measurement. An upload never
+opens a connection or executes a command. The panel rejects raw program
+starts. Use [PCB projects](pcb-workflow.md) for machining from SD. The
+in-memory file is lost on service restart. Active and paused jobs block
+manual actions and file replacement.
 
 ## Input
 
@@ -15,7 +16,12 @@ One tool per file; .nc/.gcode/.tap/.ngc, ASCII, maximum 1 MiB, 60,000 commands a
 78 normalized characters per line. Semicolon/non-nested parenthesis comments
 are removed. Supported G words: G0, G1, G4 P0..10, G17, G21, G40, G49, G54,
 G80, G90, G94. Supported M words: M3, M5, M2, M30. Other letters: X/Y/Z, F, S, N.
-F is limited to 1..300 mm/min; S to 0..1000 controller units, not measured RPM.
+Uploaded files limit F to 1..300 mm/min and S to 0..1000 controller units.
+Only internal mapped isolation travel may use a higher requested Z speed.
+The execution parser requires a generated vertical move with the exact
+station rate. It rejects inherited high feed on any following feed move.
+SD export and restart validation use the same snapshot. Checkpoints remain
+at full retraction and recovery starts with an absolute clearance move.
 
 Declare G21 G90 G94 G54 before motion. First move: G0 Z>0 without X/Y. First
 XY move supplies both axes. G1 requires F; M3 requires positive S. A separate
@@ -32,7 +38,10 @@ the current position. Coordinates are restricted to ±300 X, ±180 Y and ±20 Z 
 These are application limits, not calibrated travel limits or collision detection.
 The operator checks clamps, backing, zero and safe clearance before Start.
 
-## Sender
+## Internal sender
+
+The details below describe the underlying job engine and historical stream
+tests. The panel does not expose a stream start or a raw-file feed override.
 
 ### Per-job XY feed
 

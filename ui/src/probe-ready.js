@@ -1,3 +1,10 @@
+export function probeIndicator(cnc,known) {
+  const contact=known&&cnc.connected&&cnc.fresh ? cnc.probe_triggered : null;
+  if(contact===true)return {state:'contact',label:'Styk'};
+  if(contact===false)return {state:'open',label:'Brak styku'};
+  return {state:'unavailable',label:'Brak odczytu'};
+}
+
 export function probeBlockReason({cnc,known,pending,active,distance,feed}) {
   if(!known)return 'Brak aktualnego połączenia z aplikacją.';
   if(cnc.probe_settings?.error)return 'Zapisz poprawne ustawienia sondowania przed pomiarem.';

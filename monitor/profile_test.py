@@ -13,7 +13,7 @@ from monitor.jobs import parse_program
 from monitor.milling_time import milling_motion
 from monitor.profiles import (
     OPTIONAL_FEEDS, OUTLINE_SETTINGS, PROFILE_STRIP_WIDTHS, PROFILE_TEST_OVERLAPS,
-    cut_schedule, v_outline_schedule,
+    cut_schedule, spindle_start, v_outline_schedule,
 )
 
 
@@ -178,10 +178,11 @@ def program(origin, config, *, plan=None):
                 x, y = points[0]
                 commands.append(f"G0 X{ox+x:.4f} Y{oy+y:.4f}")
                 if spindle != row["power"] or stop:
-                    commands.extend([f"M3 S{row['power']:g}", "G4 P2"])
+                    commands.extend(spindle_start(row, spindle is None or stop))
                     spindle = row["power"]
                     stop = False
-                commands.append(f"G1 Z{-row['depth']:.5f} F{config['plunge']:g}")
+                plunge = row.get("travel", {}).get("plunge", config["plunge"])
+                commands.append(f"G1 Z{-row['depth']:.5f} F{plunge:g}")
                 for x, y, feed in corner_moves(
                     [*points, points[0]], row["feed"],
                     row.get("corner_feed") if kind == "isolation" else None,

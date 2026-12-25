@@ -14,6 +14,7 @@ import zipfile
 
 from monitor.jobs import parse_program
 from monitor.milling_time import milling_motion
+from monitor.probe_settings import MECHANICAL_TRAVEL_KEYS, mechanical_travel
 
 FLOW_LIMITS = {
     "thicknessMm": (.3, 3), "skinMm": (.15, .5),
@@ -70,6 +71,8 @@ def validate_tool_values(data, kind):
     result = {key: number(data, key, *FLOW_LIMITS[key]) for key in fields}
     if simple_drilling:
         result["drillOverrunMm"] = number(data, "drillOverrunMm", .05, 5)
+        if mechanical_travel(data, kind):
+            result.update({k: data[k] for k in MECHANICAL_TRAVEL_KEYS})
     result["clearanceMm"] = number(data, "clearanceMm", 1, 10)
     if kind == "drilling":
         diameter = number(data, "drillDiameterMm", 0, 4)
@@ -99,6 +102,8 @@ def validate_simple_outline(data):
     result = {key: number(data, key, *FLOW_LIMITS[key]) for key in (
         "millDiameterMm", "millFeed", "millPlunge")}
     result["outlineDepthMode"] = "remaining"
+    if mechanical_travel(data, "outline"):
+        result.update({k: data[k] for k in MECHANICAL_TRAVEL_KEYS})
     result["clearanceMm"] = number(data, "clearanceMm", 1, 10)
     retention = data.get("retention")
     if retention not in ("skin", "tabs", "through"):

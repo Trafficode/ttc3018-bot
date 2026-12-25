@@ -13,7 +13,9 @@ import secrets
 from datetime import datetime, timezone
 
 from monitor.corner_feed import DEFAULT_CORNER_DISTANCE
+from monitor.isolation import validate_isolation_overlap
 from monitor.jobs import WORD, parse_program
+from monitor.probe_settings import pass_travel
 
 
 CONDITIONS = ("tip", "angle", "feed", "plunge", "power")
@@ -298,6 +300,8 @@ def validate_schedule(rows, *, optional=False):
         feed = number_in_range(row.get("feed"), "Posuw XY", 1, 300)
         corners = {}
         if not optional:
+            if "travel" in row:
+                corners["travel"] = pass_travel(row["travel"])
             if "corner_feed" in row:
                 limit = row["corner_feed"]
                 validate_corner_feed(limit, feed)
@@ -313,11 +317,25 @@ def validate_schedule(rows, *, optional=False):
             **motion,
             **corners,
         })
+    if len({r["travel"]["spin_up"] for r in result if "travel" in r}) > 1:
+        raise ValueError("Czas rozruchu jest wspólny dla wszystkich przejazdów.")
     if result and (result[-1]["depth"] < .01 or any(
         a["depth"] > b["depth"] for a, b in zip(result, result[1:])
     )):
         raise ValueError("Głębokości nie mogą maleć. Końcowa głębokość to co najmniej 0,01 mm.")
     return result
+
+
+def spindle_start(row, initial):
+    """Keep legacy spin-up on changes. Tractor starts once per continuous run."""
+    commands = [f"M3 S{row['power']:g}"]
+    if "travel" not in row:
+        return [*commands, "G4 P2"]
+    delay = row["travel"]["spin_up"] if initial else 0
+    while delay > 0:
+        commands.append(f"G4 P{min(delay, 10):g}")
+        delay -= 10
+    return commands
 
 
 def profile_settings(payload):
@@ -354,6 +372,11 @@ def profile_settings(payload):
     validate_outline_feed(outline_feed)
     depth_passes = validate_depth_passes(payload.get("depth_passes", 1))
     result = {"name": name.strip(), "depth": float(depth), "conditions": conditions}
+    # Lateral lanes do not change the measured groove of a single cut.
+    # Missing means a legacy project still supplies the lane spacing.
+    if "isolation_overlap_percent" in payload:
+        overlap = payload["isolation_overlap_percent"]
+        result["isolation_overlap_percent"] = validate_isolation_overlap(2 if overlap else 1, overlap)
     if motion is not None:
         result["motion"] = motion
     if corner_feed is not None:
@@ -499,10 +522,11 @@ def check_cam_program(active, program, payload, *, kind="isolation"):
     if levels and abs(depth - levels[-1]) > 1e-6:
         raise ValueError("Zagłębienie NC nie odpowiada końcowej głębokości "
                          "profilu; wygeneruj CAM ponownie.")
+    plunges = {r.get("travel", {}).get("plunge", conditions["plunge"]) for r in schedule}
     if not model["min_depth"] - 1e-6 <= depth <= (
         model["max_depth"] + 1e-6
     ) or program["max_power"] != max(powers) or any(
-        feed != conditions["plunge"]
+        feed not in (plunges or {conditions["plunge"]})
         for feed in program.get("z_feeds", [])
     ):
         raise ValueError("Parametry NC nie odpowiadają profilowi.")
@@ -536,6 +560,10 @@ def check_cam_program(active, program, payload, *, kind="isolation"):
         target_z = target["Z"]
         level = round(-target_z, 5) if target_z is not None else None
         row = schedule[pass_number-1] if pass_number else None
+        if row and axes.get("Z", 0) < 0 and (
+            motion != 1 or feed != row.get("travel", {}).get("plunge", conditions["plunge"])
+        ):
+            raise ValueError("Posuw zagłębiania musi odpowiadać przejazdowi.")
         if explicit and axes.get("Z", 0) < 0 and (not row or level != row["depth"] or power != row["power"]):
             raise ValueError("Obroty przy zagłębieniu muszą odpowiadać przejazdowi.")
         level_above_surface = position["Z"] == target_z and (target_z or 0) > 0
@@ -758,6 +786,8 @@ class ProfileStore:
             profile = {**settings, "draft": True, "model": None, "observations": []}
         else:
             profile = self._build({**payload, "revision_of": previous["id"]})
+        if "isolation_overlap_percent" in previous and source != "settings":
+            profile["isolation_overlap_percent"] = previous["isolation_overlap_percent"]
         # Retain old signed revisions intact. Drop the obsolete field on edit.
         profile.pop("finishing_overlap_mm", None)
         profile["id"] = previous["id"]

@@ -1,8 +1,40 @@
+export function gridOption(x,y){
+  const count=x*y;
+  const unit=[2,3,4].includes(count%10)&&Math.floor(count/10)%10!==1?'punkty':'punktów';
+  return {value:x+'x'+y,label:x+' × '+y+' · '+count+' '+unit};
+}
+
+export function gridOptions({columns,rows}){
+  const sizes=Array.from({length:9},(_,i)=>gridOption(i+3,i+3));
+  if(columns!==rows)sizes.push(gridOption(columns,rows));
+  return sizes;
+}
+
 // Stock metadata and project CAM allow a connected idle controller.
 // Active jobs, probes and unknown controller state stay locked.
 export function canEditStock({known, active, busy, pending, cnc}) {
   return !!known && !active && !busy && !pending &&
     (!cnc.connected || (cnc.fresh === true && cnc.state === 'Idle'));
+}
+
+// Closing the board is a workspace action, never a substitute for Stop.
+// Check the same setup again after the confirmation refresh.
+export function projectCloseBlocker(controller,setupId,busy=false) {
+  const cnc=controller.cnc.value, data=controller.data.value;
+  if(!setupId||setupId!==data?.panel_workspace?.setupId)return 'Zmieniono płytkę. Sprawdź bieżący projekt.';
+  if(cnc.project_recovery)return 'Najpierw dokończ etap lub usuń zapis w „Przerwany etap”.';
+  if(controller.active.value||cnc.project_sd?.active)return 'Najpierw zatrzymaj pracę przyciskiem Stop.';
+  if(!controller.connectReady.value||busy||data.cam_preparing)return 'Poczekaj na bezczynność frezarki.';
+  return '';
+}
+
+export function interruptedProjectReady(controller,cycleId) {
+  const cnc=controller.cnc.value,cycle=cnc.project_cycle;
+  return !!cycleId&&controller.known.value&&cycle?.id===cycleId&&
+    cycle.setupId===controller.data.value?.panel_workspace?.setupId&&
+    cycle.phase==='stopped'&&!cycle.active&&!controller.active.value&&
+    !cnc.project_sd?.active&&!controller.data.value.cam_preparing&&
+    (!cnc.connected||cnc.fresh&&['Idle','Alarm'].includes(cnc.state));
 }
 
 // V2 package identities omit machining metadata. The source preview reads
@@ -21,9 +53,14 @@ export function projectCapabilities(machining, source, error) {
   return {isolation:{available:true},outline:{available:true},drilling};
 }
 
-export function projectActionLabel(delivery, reuseMapId) {
-  if (delivery!=='sd') return 'Wykonaj etap';
-  return reuseMapId?'Przygotuj SD':'Zmierz Z dla SD';
+export function projectProbeOptions(stage,measureOnly,grid,baseGrid) {
+  if(stage==='isolation'){
+    const counts={columns:grid.columns,rows:grid.rows};
+    return measureOnly?{...counts,forProject:true}:{...counts,delivery:'sd'};
+  }
+  if(measureOnly||!baseGrid?.id||!['drilling','outline'].includes(stage))
+    throw new Error('Najpierw wykonaj mapę Z w etapie „Ścieżki”.');
+  return {delivery:'sd',baseMapId:baseGrid.id};
 }
 
 export function cleanupMapId(cnc, setupId, stage) {

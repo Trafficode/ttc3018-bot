@@ -48,14 +48,43 @@ class ProbeSettingsTests(unittest.TestCase):
         values = ProbeSettings(self.path).status()
         self.assertEqual(values["max_descent_mm"], 2.5)
         self.assertEqual(values["xy_feed_mm_min"], 80)
+        self.assertEqual(values["map_travel_mm_min"], 80)
+        self.assertEqual(values["map_clearance_mm"], 1)
         self.assertEqual(values["travel_clearance_mm"], 3)
         self.assertEqual(values["z_feed_mm_min"], 20)
+        self.assertEqual(values["isolation_rapid_z"], 0)
+        self.assertEqual(values["isolation_approach_mm"], 0)
         self.assertFalse(values["tcp_auto_resume"])
         self.assertEqual(values["z_comp_min_segment_mm"], 0)
         self.assertEqual(values["z_comp_tolerance_percent"], 10)
         self.assertEqual(values["z_comp_min_tolerance_mm"], 0)
         self.assertEqual(values["z_comp_max_tolerance_mm"], .005)
         self.assertEqual(self.path.read_bytes(), old)
+
+    def test_panel_map_settings_preserve_station_parking_and_validate_limits(self):
+        old = self.save(travel_clearance_mm=4, isolation_rapid_z=100, isolation_approach_mm=.2)
+        self.cnc.surface.valid = True
+        self.cnc.surface.map_id = 'old'
+        self.cnc.project_grid = {"id":"old"}
+        saved = self.cnc.panel_action("probe_settings_save", {
+            "revision":old["revision"], "map_clearance_mm":1.2, "map_travel_mm_min":225,
+            "z_feed_mm_min":25, "max_descent_mm":6,
+            "isolation_rapid_z":600, "travel_clearance_mm":.5, "tcp_auto_resume":True,
+        })
+        self.assertIsNone(self.cnc.project_grid)
+        self.assertFalse(self.cnc.surface.valid)
+        self.assertEqual(saved, ProbeSettings(self.path).status())
+        for key in ("travel_clearance_mm", "xy_feed_mm_min", "isolation_rapid_z", "isolation_approach_mm"):
+            self.assertEqual(saved[key], old[key])
+        self.assertEqual(saved["map_clearance_mm"], 1.2)
+        self.assertEqual(saved["map_travel_mm_min"], 225)
+        self.assertFalse(saved["tcp_auto_resume"])
+        for key, bad in (("map_clearance_mm", [.49, 1.201, True, float("nan")]),
+                         ("map_travel_mm_min", [24, 301, False, 100.1])):
+            for value in bad:
+                with self.assertRaises(ValueError):
+                    self.cnc.panel_action("probe_settings_save", {"revision":saved["revision"],key:value})
+        self.assertEqual(saved, self.cnc.probe_settings.status())
 
     def test_compensation_settings_persist_without_invalidating_a_measurement(self):
         self.connect_fake()

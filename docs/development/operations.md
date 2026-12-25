@@ -15,16 +15,22 @@ camera or DHT22 tests; otherwise readers will compete for the same devices.
 | Stop monitoring | `systemctl --user stop ttc-monitor` | Stops monitoring and the CNC service |
 
 The dashboard shows temperature, humidity, sample age and camera health.
-The light workshop layout uses warm gray surfaces and amber selection marks.
 The header shows connection status, telemetry and the explicit Connect action.
-A shared G54 axis readout sits above the camera on the left and tools on the
-right. The tools have tabs for movement, material zero, files and spindle.
-Tabs support click, arrow keys, Home and End. At widths up to 760 pixels,
-the readout, camera and tools stack vertically; the page can scroll without
-cutting off controls. Touch jog buttons are at least 48 pixels across, with Z
-separated from X/Y. Step selection uses 0.1, 1 and 10 mm radio buttons.
-Tab and step changes do not send hardware commands. Disconnected controls
-stay disabled; file upload works without USB and Start requires CNC.
+The main tabs are Projects, Movement and Profiles. Tabs support click, arrow
+keys, Home and End. The project and NC preparation flows contain zeroing and
+probing. The Movement tab keeps the G54 position readout visible on phones.
+
+Select a step of 0.1, 1, 10 or 20 mm. The 20 mm step is available on X and Y.
+Z stays disabled for that step because its limit is 10 mm. A legacy custom
+distance outside these presets requires a new selection. Below the
+arrow pad, the axis feed selector (1–300 mm/min) applies to all six manual
+directions independently of programmed cutting feeds. The spindle selector
+shows percent and the controller S value. Both selectors preserve existing
+non-preset values. Setting either value only saves manual preferences.
+Starting the spindle requires a separate confirmation. The adjacent off
+button requests a stop. The local preview accepts preference edits while
+motion and spindle commands remain blocked. Check `node tests/test_jog.cjs`.
+
 The manual panel opens one link only after an explicit Connect action.
 Wi-Fi is the default and connects directly to `192.168.1.20:23`. USB is
 an alternative with an exclusive 115200-baud connection and DTR/RTS low.
@@ -32,7 +38,7 @@ Opening USB can still reset the controller, so the panel waits seven seconds
 on USB before querying it. Both transports read status,
 firmware, settings and modal state without changing
 settings. Expected spindle scale is 1000 and laser mode is disabled.
-Manual controls: one-axis jog (up to 10 mm, 1–300 mm/min), G54 material zero
+Manual controls: one-axis jog within each reported axis limit, G54 material zero
 and spindle on/off. Power is the controller scale, not measured RPM.
 Commands require fresh Idle status and G54 coordinates. Jog cancel is available
 while moving; it is not an emergency stop. No automatic homing, probing, unlock,
@@ -73,7 +79,7 @@ connected. Connecting and disconnecting have disabled progress states. USB
 ownership (`connected`) is separate from reading freshness (`fresh`); stale
 data hides coordinates and disables manual controls without claiming that USB
 is closed. Network failure shows an unknown CNC state and disables connection
-actions until status returns. Station settings control automatic Wi-Fi reconnect.
+actions until status returns. An automatic Wi-Fi reconnect only restores monitoring.
 
 Explicit disconnect queries current status and modal state, requires Idle and
 M5, then releases control and clears cached coordinates and identity. An open
@@ -152,12 +158,11 @@ to project stages. Restarting the service requires a new operator connection.
 
 The monitor journal records the failure type, last reported position, accepted
 commands, last completed track and the attempt to stop/reset the controller.
-Station settings allow travel clearance from 0.5 to 10 mm and can disable
-automatic TCP reconnect. Up to ten reconnect attempts are spaced two seconds
-apart. The header shows link losses, restored connections and resumed cuts
-since the page was opened. The operator can enable automatic resume for trace
-isolation in the station settings. It requires a confirmed stopped position between tracks, unchanged work offsets
-and the original map. Restarting the process requires explicit recovery. If loss occurs mid-track, the panel offers manual recovery.
+The panel prepares PCB work for SD only. Check the [SD workflow](pcb-workflow.md)
+after a link loss. An earlier stream journal is available for inspection or
+explicit discard. It cannot authorize automatic or manual stream resumption.
+Review the [probe settings](setup.md#workstation-probe-settings) before
+starting a replacement cycle.
 
 Connection, disconnection, Start, Resume, material-zero changes and spindle start
 use an in-panel confirmation dialog. Initial focus is Cancel; Escape cancels.

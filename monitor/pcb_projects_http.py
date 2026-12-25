@@ -46,7 +46,7 @@ def pcb_project_request(handler):
         if handler.command != "POST" or url.path not in (
             "/api/pcb-projects/prepare", "/api/pcb-projects/load", "/api/pcb-projects/xy",
             "/api/pcb-projects/setup", "/api/pcb-projects/execute", "/api/pcb-projects/measure",
-            "/api/pcb-projects/session"
+            "/api/pcb-projects/session", "/api/pcb-projects/estimate"
         ):
             respond(404, {"error": "Nieznana operacja projektu PCB."})
             return True
@@ -62,6 +62,10 @@ def pcb_project_request(handler):
         if not isinstance(payload, dict):
             raise ValueError("Wymagany obiekt JSON.")
         operation = url.path.rsplit("/", 1)[1]
+        if operation == "estimate":
+            result = store.estimates.request(store, payload)
+            respond(202 if result.get("pending") else 200, result)
+            return True
         result = store.panel_request(operation, payload)
         respond(202 if operation in ("execute", "measure", "prepare") else 200, result)
     except (ValueError, TypeError, KeyError) as error:
